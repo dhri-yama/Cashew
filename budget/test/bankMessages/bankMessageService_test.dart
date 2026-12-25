@@ -1,6 +1,7 @@
 import 'package:budget/database/tables.dart';
 import 'package:budget/struct/bankMessages/bankMessageParser.dart';
 import 'package:budget/struct/bankMessages/bankMessageService.dart';
+import 'package:budget/struct/bankMessages/knownShops.dart';
 import 'package:budget/struct/bankMessages/categoryPredictor.dart';
 import 'package:budget/struct/databaseGlobal.dart';
 import 'package:budget/struct/settings.dart';
@@ -80,6 +81,33 @@ void main() {
       expect(added.category.name, "Dining", reason: payee);
       expect(added.transaction.name, "Domino's", reason: payee);
     }
+  });
+
+  test("quick commerce is recognised", () {
+    const Map<String, (ShopType, String?)> payees = {
+      "BLINKIT": (ShopType.groceries, "Blinkit"),
+      "Blink Commerce Pvt Ltd": (ShopType.groceries, "Blinkit"),
+      "Bistro by Blinkit": (ShopType.dining, null),
+      "ZEPTO MARKETPLACE": (ShopType.groceries, "Zepto"),
+      "Kiranakart Technologies": (ShopType.groceries, "Zepto"),
+      "Zepto Cafe": (ShopType.dining, "Zepto Cafe"),
+      "Swiggy Instamart": (ShopType.groceries, "Swiggy Instamart"),
+      "SWIGGY": (ShopType.dining, "Swiggy"),
+      "BBNOW": (ShopType.groceries, "BigBasket"),
+      "Innovative Retail Concepts": (ShopType.groceries, "BigBasket"),
+      "Flipkart Minutes": (ShopType.groceries, "Flipkart Minutes"),
+      "FLIPKART": (ShopType.shopping, "Flipkart"),
+      "Amazon Now": (ShopType.groceries, "Amazon Now"),
+      "AMAZON PAY": (ShopType.shopping, "Amazon"),
+      "licious@ybl": (ShopType.groceries, "Licious"),
+      "TATA 1MG": (ShopType.health, "Tata 1mg"),
+      "Jiomart": (ShopType.groceries, "JioMart"),
+    };
+    payees.forEach((payee, expected) {
+      KnownShop? shop = findKnownShop(payee);
+      expect((shop?.type, shop?.name), expected, reason: payee);
+    });
+    expect(findKnownShop("Delicious Corner"), isNull);
   });
 
   test("a payee is remembered after one label", () async {
