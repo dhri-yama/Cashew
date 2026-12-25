@@ -1,0 +1,971 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:isolate';
+import 'dart:ui';
+
+import 'package:budget/database/tables.dart';
+import 'package:budget/functions.dart';
+import 'package:budget/struct/bankMessages/bankMessageParser.dart';
+import 'package:budget/struct/bankMessages/categoryPredictor.dart';
+import 'package:budget/struct/bankMessages/knownShops.dart';
+import 'package:budget/struct/bankMessages/shopModel.dart';
+import 'package:budget/struct/databaseGlobal.dart';
+import 'package:budget/struct/languageMap.dart';
+import 'package:budget/struct/notificationsGlobal.dart';
+import 'package:budget/struct/settings.dart';
+import 'package:drift/drift.dart' hide Column;
+import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
+import 'package:flutter_local_notifications/flutter_local_notifications.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+// Adds transactions from the bank's SMS alerts and labels them.
+//
+// The payee is kept in the transaction's note. The user's own transactions are
+// therefore the memory: when a category is changed, the next payment to that
+// payee follows it, and backups carry the memory along.
+
+const MethodChannel _channel =
+    MethodChannel("com.budget.tracker_app/bankMessages");
+
+const String _notePrefix = "Bank message: ";
+const String _seenKey = "bankMessagesSeen";
+const String _automaticKey = "bankMessagesAutomaticLabels";
+const String _lastScanKey = "bankMessagesLastScan";
+const String _notificationIcon = "notification_icon_android2";
+const String _appPortName = "bankMessagesApp";
+const String _categoryAction = "category:";
+const String _editAction = "edit";
+const String needsLabelCategoryName = "Needs label";
+
+class AddedBankTransaction {
+  const AddedBankTransaction({
+    required this.transaction,
+    required this.payee,
+    required this.category,
+    required this.prediction,
+  });
+  final Transaction transaction;
+  final String? payee;
+  final TransactionCategory category;
+
+  /// Null if there was nothing to base a category on
+  final CategoryPrediction? prediction;
+}
+
+// ---- Receiving messages ----
+
+bool get bankMessagesEnabled =>
+    getPlatform(ignoreEmulation: true) == PlatformOS.isAndroid &&
+    appStateSettings["bankMessages"] == true;
+
+/// Listen for messages while the app is running, and pick up any that were
+/// missed since last time.
+Future<void> initBankMessages() async {
+  if (!bankMessagesEnabled) return;
+  await turnOffIfNotActive();
+  if (!bankMessagesEnabled) return;
+  _channel.setMethodCallHandler((call) async {
+    if (call.method == "onMessages" && bankMessagesEnabled)
+      await addFromBankMessages(_decodeMessages(call.arguments));
+  });
+  _listenForNotificationActions();
+  await scanMissedBankMessages();
+}
+
+/// A restored backup brings the settings along, but not the permissions or what
+/// Android was told. Otherwise the switches would be on while nothing happens.
+Future<void> turnOffIfNotActive() async {
+  Map active = await _channel.invokeMethod<Map>("activeFeatures") ?? {};
+  if (active["messages"] != true)
+    await updateSettings("bankMessages", false, updateGlobalState: false);
+  if (active["location"] != true &&
+      appStateSettings["bankMessagesLocation"] == true)
+    await updateSettings("bankMessagesLocation", false,
+        updateGlobalState: false);
+}
+
+Future<bool> requestBankMessagesPermission() async =>
+    await _channel.invokeMethod<bool>("requestPermission") ?? false;
+
+/// Returns whether messages can be read
+Future<bool> enableBankMessages() async {
+  if (!await requestBankMessagesPermission()) return false;
+  await _channel.invokeMethod("setEnabled", true);
+  await sharedPreferences.setInt(
+      _lastScanKey, DateTime.now().millisecondsSinceEpoch);
+  await updateSettings("bankMessages", true, updateGlobalState: false);
+  await initBankMessages();
+  return true;
+}
+
+Future<void> disableBankMessages() async {
+  await _channel.invokeMethod("setEnabled", false);
+  await updateSettings("bankMessages", false, updateGlobalState: false);
+}
+
+/// "always", "whileOpen" or "none". Only "always" works while the app is closed.
+Future<String> getLocationAccess() async =>
+    await _channel.invokeMethod<String>("locationAccess") ?? "none";
+
+/// Returns the access that Android gave
+Future<String> enablePaymentPlaces() async {
+  String access =
+      await _channel.invokeMethod<String>("requestLocation") ?? "none";
+  if (access == "none") return access;
+  await _channel.invokeMethod("setUseLocation", true);
+  await updateSettings("bankMessagesLocation", true, updateGlobalState: false);
+  return access;
+}
+
+Future<void> disablePaymentPlaces() async {
+  await _channel.invokeMethod("setUseLocation", false);
+  await updateSettings("bankMessagesLocation", false, updateGlobalState: false);
+}
+
+/// Without this, Android may refuse to look up the location in the background
+Future<bool> isBatteryUnrestricted() async =>
+    await _channel.invokeMethod<bool>("isBatteryUnrestricted") ?? true;
+
+Future<void> requestBatteryUnrestricted() =>
+    _channel.invokeMethod("requestBatteryUnrestricted");
+
+Future<void> scanMissedBankMessages() async {
+  if (!bankMessagesEnabled) return;
+  int now = DateTime.now().millisecondsSinceEpoch;
+  int since = sharedPreferences.getInt(_lastScanKey) ?? now;
+  try {
+    // Overlap a little, messages that were already added are skipped
+    await addFromBankMessages(await _readInbox(
+        DateTime.fromMillisecondsSinceEpoch(since - 10 * 60 * 1000)));
+    await sharedPreferences.setInt(_lastScanKey, now);
+  } on PlatformException catch (e) {
+    print("Could not read messages: " + e.toString());
+  }
+}
+
+/// Oldest first. [until] itself is not included.
+Future<List<BankMessage>> _readInbox(DateTime since, {DateTime? until}) async =>
+    _decodeMessages(await _channel.invokeMethod("readInbox", {
+      "since": since.millisecondsSinceEpoch,
+      if (until != null) "until": until.millisecondsSinceEpoch,
+    }));
+
+enum FoundPaymentStatus {
+  isNew,
+  added,
+
+  /// The user entered something for the same amount around the same day
+  maybeEntered,
+}
+
+typedef FoundPayment = ({
+  BankMessage message,
+  ParsedBankMessage parsed,
+  FoundPaymentStatus status,
+});
+
+/// The payments in messages from the first up to and including the last day,
+/// newest first. Nothing is added yet.
+Future<List<FoundPayment>> findPaymentsBetween(
+    DateTime firstDay, DateTime lastDay) async {
+  DateTime start = DateTime(firstDay.year, firstDay.month, firstDay.day);
+  DateTime end = DateTime(lastDay.year, lastDay.month, lastDay.day + 1);
+  List<BankMessage> messages = await _readInbox(start, until: end);
+
+  await sharedPreferences.reload();
+  List<Transaction> existing = await (database.select(database.transactions)
+        ..where((t) => t.dateCreated.isBetweenValues(
+            start.subtract(Duration(days: 2)), end.add(Duration(days: 2)))))
+      .get();
+  Set<String> addedReferences = {};
+  List<Transaction> addedWithoutReference = [];
+  List<Transaction> entered = [];
+  for (Transaction transaction in existing) {
+    if (!transaction.note.startsWith(_notePrefix))
+      entered.add(transaction);
+    else if (RegExp(r"\nRef (\S+)").firstMatch(transaction.note)
+        case Match match)
+      addedReferences.add("${match.group(1)}:${transaction.income}");
+    else
+      addedWithoutReference.add(transaction);
+  }
+
+  List<FoundPayment> found = [];
+  Set<String> inRange = {};
+  for (BankMessage message in messages) {
+    ParsedBankMessage? parsed = parseBankMessage(message);
+    if (parsed == null) continue;
+    String reference = "${parsed.reference}:${parsed.isIncome}";
+    // Some banks send two messages about one payment
+    if (parsed.reference != null && !inRange.add(reference)) continue;
+
+    FoundPaymentStatus status = FoundPaymentStatus.isNew;
+    // The notes also tell after a backup was restored on another phone
+    bool wasAdded = _wasSeen(message, parsed) ||
+        addedReferences.contains(reference) ||
+        parsed.reference == null &&
+            addedWithoutReference.any((transaction) =>
+                transaction.income == parsed.isIncome &&
+                (transaction.amount.abs() - parsed.amount).abs() < 0.005 &&
+                transaction.dateCreated.difference(parsed.date).abs() <
+                    Duration(minutes: 5));
+    if (wasAdded) {
+      status = FoundPaymentStatus.added;
+    } else {
+      int match = entered.indexWhere((transaction) =>
+          transaction.income == parsed.isIncome &&
+          (transaction.amount.abs() - parsed.amount).abs() < 0.005 &&
+          transaction.dateCreated.difference(parsed.date).abs() <
+              Duration(hours: 36));
+      if (match != -1) {
+        status = FoundPaymentStatus.maybeEntered;
+        // One entry can only stand for one payment
+        entered.removeAt(match);
+      }
+    }
+    found.add((message: message, parsed: parsed, status: status));
+  }
+  return found.reversed.toList();
+}
+
+/// How recent messages would be read, newest first, without adding anything.
+/// Messages that mention an amount but were skipped have no result.
+Future<List<(BankMessage, ParsedBankMessage?)>> previewBankMessages(
+    DateTime since) async {
+  return [
+    for (BankMessage message in (await _readInbox(since)).reversed)
+      if (parseBankMessage(message) case ParsedBankMessage parsed)
+        (message, parsed)
+      else if (isKnownBank(message.sender) && mentionsAmount(message.body))
+        (message, null)
+  ];
+}
+
+List<BankMessage> _decodeMessages(dynamic messages) => [
+      for (dynamic message in (messages as List))
+        BankMessage(
+          sender: message["sender"] ?? "",
+          body: message["body"] ?? "",
+          date: DateTime.fromMillisecondsSinceEpoch(message["date"]),
+        )
+    ];
+
+/// Started by BankMessageJob in BankMessages.kt when a message arrives while the
+/// app is closed. Runs without any UI.
+@pragma("vm:entry-point")
+Future<void> bankMessagesBackgroundMain() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  DartPluginRegistrant.ensureInitialized();
+  bool success = false;
+  try {
+    dynamic messages = await _channel.invokeMethod("takePending");
+    await _withoutApp(() async {
+      // Keeps the notification buttons working after an app update
+      await flutterLocalNotificationsPlugin.initialize(
+        InitializationSettings(
+            android: AndroidInitializationSettings(_notificationIcon)),
+        onDidReceiveBackgroundNotificationResponse: onBackgroundNotification,
+      );
+      await addFromBankMessages(_decodeMessages(messages));
+    });
+    success = true;
+  } catch (e) {
+    print("Error adding from bank message: " + e.toString());
+  } finally {
+    // Android tries again later if it failed
+    await _channel.invokeMethod("backgroundDone", success);
+  }
+}
+
+/// Loads what is needed to change transactions while the app isn't running
+Future<void> _withoutApp(Future<void> Function() action) async {
+  sharedPreferences = await SharedPreferences.getInstance();
+  await sharedPreferences.reload();
+  appStateSettings = await getUserSettings();
+  database = await constructDb("db");
+  try {
+    await action();
+  } finally {
+    await database.close();
+  }
+}
+
+// ---- Adding transactions ----
+
+Future<void> _queue = Future.value();
+
+/// Messages are handled one at a time, so the same one can't be added twice,
+/// unless the user asked for it with [evenIfAdded].
+Future<List<AddedBankTransaction>> addFromBankMessages(
+  List<BankMessage> messages, {
+  bool notify = true,
+  bool evenIfAdded = false,
+}) {
+  Completer<List<AddedBankTransaction>> completer = Completer();
+  _queue = _queue.then((_) async {
+    List<AddedBankTransaction> added = [];
+    try {
+      // May have been changed by the background process
+      await sharedPreferences.reload();
+      // Oldest first, so later messages learn from earlier ones
+      for (BankMessage message in [...messages]
+        ..sort((a, b) => a.date.compareTo(b.date))) {
+        AddedBankTransaction? result =
+            await _addFromBankMessage(message, evenIfAdded: evenIfAdded);
+        if (result == null) continue;
+        added.add(result);
+        if (notify) await _notify(result);
+      }
+      completer.complete(added);
+    } catch (e, stackTrace) {
+      completer.completeError(e, stackTrace);
+    }
+  });
+  return completer.future;
+}
+
+Future<AddedBankTransaction?> _addFromBankMessage(BankMessage message,
+    {required bool evenIfAdded}) async {
+  ParsedBankMessage? parsed = parseBankMessage(message);
+  if (parsed == null) return null;
+  if (!evenIfAdded && _wasSeen(message, parsed)) return null;
+
+  List<TransactionCategory> categories =
+      await database.getAllCategories(includeSubCategories: true);
+  Map<String, TransactionCategory> categoriesByPk = {
+    for (TransactionCategory category in categories)
+      category.categoryPk: category
+  };
+  String? payee = parsed.isCashWithdrawal ? "Cash withdrawal" : parsed.payee;
+  KnownShop? shop = payee == null ? null : findKnownShop(payee);
+
+  // A brand is recognised by its name, and is often paid online from anywhere
+  Place? place = parsed.isIncome || shop?.name != null
+      ? null
+      : await _findPlace(message.date);
+
+  CategoryPrediction? prediction =
+      await _predict(parsed, payee, shop, place, categories, categoriesByPk);
+  TransactionCategory category = categoriesByPk[prediction?.label.categoryPk] ??
+      await _fallbackCategory(categories, isIncome: parsed.isIncome);
+
+  String title = prediction?.title ??
+      shop?.name ??
+      _readablePayee(payee) ??
+      "Bank payment";
+  int? rowId = await database.createOrUpdateTransaction(
+    insert: true,
+    Transaction(
+      transactionPk: "-1",
+      name: title,
+      amount: parsed.amount * (parsed.isIncome ? 1 : -1),
+      note: _notePrefix +
+          (payee ?? "unknown payee") +
+          (parsed.reference == null ? "" : "\nRef " + parsed.reference!),
+      categoryFk: category.categoryPk,
+      subCategoryFk: prediction?.label.subCategoryPk,
+      walletFk: await _walletFor(parsed.accountEnding),
+      dateCreated: parsed.date,
+      income: parsed.isIncome,
+      paid: true,
+      skipPaid: false,
+      methodAdded: MethodAdded.appLink,
+    ),
+  );
+  if (rowId == null) return null;
+  Transaction transaction = await database.getTransactionFromRowId(rowId);
+
+  await _markSeen(message, parsed);
+  await _rememberAutomaticLabel(transaction);
+  if (place != null) await _rememberPlace(transaction, place);
+  return AddedBankTransaction(
+    transaction: transaction,
+    payee: payee,
+    category: categoriesByPk[prediction?.label.subCategoryPk] ?? category,
+    prediction: prediction,
+  );
+}
+
+Future<CategoryPrediction?> _predict(
+  ParsedBankMessage parsed,
+  String? payee,
+  KnownShop? shop,
+  Place? place,
+  List<TransactionCategory> categories,
+  Map<String, TransactionCategory> categoriesByPk,
+) async {
+  List<LabelledPayment> history = await _loadHistory(categoriesByPk);
+  CategoryLabel labelFor(TransactionCategory category) =>
+      category.mainCategoryPk == null
+          ? CategoryLabel(category.categoryPk)
+          : CategoryLabel(category.mainCategoryPk!, category.categoryPk);
+
+  if (payee != null) {
+    CategoryPrediction? fromPayee = predictFromPayee(
+      payee: payee,
+      amount: parsed.amount,
+      isIncome: parsed.isIncome,
+      date: parsed.date,
+      history: history,
+      place: place,
+    );
+    if (fromPayee != null) return fromPayee;
+
+    // Titles the user already uses in the app, such as "Gym"
+    String searchIn = " ${payeeKey(payee.split("@").first)} "
+        "${(shop?.name ?? "").toLowerCase()} ";
+    for (TransactionAssociatedTitle saved
+        in await database.getAllAssociatedTitles()) {
+      TransactionCategory? category = categoriesByPk[saved.categoryFk];
+      String title = payeeKey(saved.title);
+      if (category == null ||
+          category.income != parsed.isIncome ||
+          category.name == needsLabelCategoryName ||
+          title.length < 3 ||
+          !searchIn.contains(" $title ")) continue;
+      return CategoryPrediction(
+        label: labelFor(category),
+        reason: PredictionReason.savedTitle,
+        confidence: 0.8,
+        title: saved.title,
+      );
+    }
+  }
+
+  // The app starts without a category for health, for example. Created when
+  // needed, because a habit would be a worse guess than what the shop sells.
+  Future<TransactionCategory> categoryFor(ShopType type) async {
+    List<TransactionCategory> options = categories
+        .where((category) =>
+            !category.income && category.name != needsLabelCategoryName)
+        .toList();
+    int? index = findCategoryForShop(
+        type, options.map((category) => category.name).toList());
+    if (index != null) return options[index];
+    var (name, emoji) = categoryForNewType[type]!;
+    TransactionCategory created =
+        await _createCategory(name, emoji: emoji, income: false);
+    categoriesByPk[created.categoryPk] = created;
+    return created;
+  }
+
+  if (shop != null && !parsed.isIncome) {
+    return CategoryPrediction(
+      label: labelFor(await categoryFor(shop.type)),
+      reason: PredictionReason.knownShop,
+      confidence: 0.8,
+      title: shop.name,
+    );
+  }
+
+  if (parsed.isCashWithdrawal) return null;
+  if (payee != null && shop == null && !parsed.isIncome) {
+    if (await _guessFromName(payee) case (ShopType type, double confidence))
+      return CategoryPrediction(
+        label: labelFor(await categoryFor(type)),
+        reason: PredictionReason.shopName,
+        confidence: confidence,
+      );
+  }
+
+  return predictFromPlace(
+        amount: parsed.amount,
+        isIncome: parsed.isIncome,
+        date: parsed.date,
+        history: history,
+        place: place,
+      ) ??
+      predictFromHabit(
+        amount: parsed.amount,
+        isIncome: parsed.isIncome,
+        date: parsed.date,
+        history: history,
+        place: place,
+      );
+}
+
+Future<(ShopType, double)?> _guessFromName(String payee) async {
+  try {
+    return (await ShopModel.load()).guess(payee);
+  } catch (e) {
+    print("Could not use the shop model: " + e.toString());
+    return null;
+  }
+}
+
+Future<List<LabelledPayment>> _loadHistory(
+    Map<String, TransactionCategory> categoriesByPk) async {
+  List<Transaction> past = await (database.select(database.transactions)
+        ..where((t) => t.note.like(_notePrefix + "%"))
+        ..orderBy([(t) => OrderingTerm.desc(t.dateCreated)])
+        ..limit(2000))
+      .get();
+  Map<String, dynamic> automatic = _automaticLabels();
+  Map<String, dynamic> places = await _loadPlaces();
+  return [
+    for (Transaction transaction in past)
+      if (categoriesByPk[transaction.categoryFk] != null &&
+          categoriesByPk[transaction.categoryFk]!.name !=
+              needsLabelCategoryName)
+        LabelledPayment(
+          payee: _payeeFromNote(transaction.note),
+          label:
+              CategoryLabel(transaction.categoryFk, transaction.subCategoryFk),
+          title: transaction.name,
+          amount: transaction.amount.abs(),
+          isIncome: transaction.income,
+          date: transaction.dateCreated,
+          chosenByUser: automatic[transaction.transactionPk] !=
+              _labelFingerprint(transaction),
+          place: _decodePlace(places[transaction.transactionPk]),
+        )
+  ];
+}
+
+String? _payeeFromNote(String note) {
+  String payee = note.split("\n").first;
+  if (!payee.startsWith(_notePrefix)) return null;
+  payee = payee.substring(_notePrefix.length).trim();
+  return payee == "unknown payee" ? null : payee;
+}
+
+String? _readablePayee(String? payee) {
+  if (payee == null) return null;
+  if (payee.contains("@")) return payee;
+  return payee.toLowerCase().capitalizeFirstofEach;
+}
+
+Future<TransactionCategory> _fallbackCategory(
+    List<TransactionCategory> categories,
+    {required bool isIncome}) async {
+  if (isIncome) {
+    TransactionCategory? income = categories
+        .where((category) => category.income && category.mainCategoryPk == null)
+        .firstOrNull;
+    if (income != null) return income;
+  }
+  TransactionCategory? existing = categories
+      .where((category) => category.name == needsLabelCategoryName)
+      .firstOrNull;
+  if (existing != null) return existing;
+  await database.createOrUpdateCategory(
+    insert: true,
+    TransactionCategory(
+      categoryPk: "-1",
+      name: needsLabelCategoryName,
+      colour: "0xFF9E9E9E",
+      emojiIconName: "❓",
+      dateCreated: DateTime.now(),
+      dateTimeModified: null,
+      order: await database.getAmountOfCategories(),
+      income: false,
+    ),
+  );
+  return (await database.getAllCategories())
+      .firstWhere((category) => category.name == needsLabelCategoryName);
+}
+
+/// An account whose name contains the last digits, otherwise the selected one
+Future<String> _walletFor(String? accountEnding) async {
+  if (accountEnding != null) {
+    for (TransactionWallet wallet in await database.getAllWallets()) {
+      if (RegExp(r"(?<!\d)" + accountEnding + r"(?!\d)").hasMatch(wallet.name))
+        return wallet.walletPk;
+    }
+  }
+  return appStateSettings["selectedWalletPk"] ?? "0";
+}
+
+// ---- Remembering what was added ----
+
+String _seenIdentity(BankMessage message, ParsedBankMessage parsed) =>
+    parsed.reference != null
+        ? "ref:${parsed.reference}:${parsed.isIncome}"
+        : "body:${message.body.replaceAll(RegExp(r"\s+"), " ").trim()}";
+
+bool _wasSeen(BankMessage message, ParsedBankMessage parsed) {
+  String identity = _seenIdentity(message, parsed);
+  for (String entry in sharedPreferences.getStringList(_seenKey) ?? []) {
+    int split = entry.indexOf("|");
+    if (entry.substring(split + 1) != identity) continue;
+    if (parsed.reference != null) return true;
+    // Without a reference, two teas can have the very same text. The time
+    // differs slightly between a message as it arrives and in the inbox.
+    int time = int.parse(entry.substring(0, split));
+    if ((message.date.millisecondsSinceEpoch - time).abs() < 5 * 60 * 1000)
+      return true;
+  }
+  return false;
+}
+
+Future<void> _markSeen(BankMessage message, ParsedBankMessage parsed) async {
+  List<String> seen = sharedPreferences.getStringList(_seenKey) ?? [];
+  await sharedPreferences.setStringList(_seenKey, [
+    "${message.date.millisecondsSinceEpoch}|${_seenIdentity(message, parsed)}",
+    ...seen.take(4999),
+  ]);
+}
+
+Map<String, dynamic> _automaticLabels() =>
+    json.decode(sharedPreferences.getString(_automaticKey) ?? "{}");
+
+String _labelFingerprint(Transaction transaction) =>
+    "${transaction.categoryFk}|${transaction.subCategoryFk ?? ""}|${transaction.name}";
+
+Future<void> _rememberAutomaticLabel(Transaction transaction) async {
+  List<MapEntry<String, dynamic>> labels = [
+    ..._automaticLabels().entries,
+    MapEntry(transaction.transactionPk, _labelFingerprint(transaction)),
+  ];
+  if (labels.length > 2000) labels = labels.sublist(labels.length - 2000);
+  await sharedPreferences.setString(
+      _automaticKey, json.encode(Map.fromEntries(labels)));
+}
+
+// ---- Where payments were made ----
+
+/// Kept in a file of its own, which backup_rules.xml and
+/// data_extraction_rules.xml leave out of Android's backups. It is not part of
+/// the app's database, so exports and Drive backups don't have it either.
+Future<File> _placesFile() async =>
+    File((await getApplicationSupportDirectory()).path +
+        "/bank_message_places.json");
+
+Future<Map<String, dynamic>> _loadPlaces() async {
+  try {
+    File file = await _placesFile();
+    if (await file.exists()) return json.decode(await file.readAsString());
+  } catch (e) {
+    print("Could not read places: " + e.toString());
+  }
+  return {};
+}
+
+Future<void> _rememberPlace(Transaction transaction, Place place) async {
+  try {
+    List<MapEntry<String, dynamic>> places = [
+      ...(await _loadPlaces()).entries,
+      MapEntry(transaction.transactionPk, [place.latitude, place.longitude]),
+    ];
+    if (places.length > 2000) places = places.sublist(places.length - 2000);
+    // Replaced in one step, so that an interruption can't leave half a file
+    File file = await _placesFile();
+    File next = File(file.path + ".new");
+    await next.writeAsString(json.encode(Map.fromEntries(places)), flush: true);
+    await next.rename(file.path);
+  } catch (e) {
+    print("Could not save place: " + e.toString());
+  }
+}
+
+Future<void> forgetPlaces() async {
+  File file = await _placesFile();
+  if (await file.exists()) await file.delete();
+}
+
+Place? _decodePlace(dynamic place) => place is List && place.length == 2
+    ? Place((place[0] as num).toDouble(), (place[1] as num).toDouble())
+    : null;
+
+/// Where the phone is, if the message came just now. For older messages the
+/// user may have moved on.
+Future<Place?> _findPlace(DateTime messageDate) async {
+  if (appStateSettings["bankMessagesLocation"] != true) return null;
+  if (DateTime.now().difference(messageDate).abs() > Duration(minutes: 3))
+    return null;
+  try {
+    dynamic found = await _channel
+        .invokeMethod("findPlace")
+        .timeout(Duration(seconds: 20), onTimeout: () => null);
+    return found == null ? null : Place(found["latitude"], found["longitude"]);
+  } catch (e) {
+    print("Could not find place: " + e.toString());
+    return null;
+  }
+}
+
+// ---- Notification ----
+
+String _formatRupees(double value) =>
+    "₹" + value.toStringAsFixed(value == value.roundToDouble() ? 0 : 2);
+
+String describeParsedBankMessage(ParsedBankMessage parsed) {
+  if (parsed.isCashWithdrawal)
+    return _formatRupees(parsed.amount) + " cash withdrawal";
+  return "${_formatRupees(parsed.amount)} ${parsed.isIncome ? "from" : "to"} "
+      "${_readablePayee(parsed.payee) ?? "an unnamed payee"}";
+}
+
+({String title, String body}) describeAdded(AddedBankTransaction added) {
+  Transaction transaction = added.transaction;
+  String amount = _formatRupees(transaction.amount.abs());
+  String payee = _readablePayee(added.payee) ?? "an unnamed payee";
+  String direction = transaction.income ? "from" : "to";
+  CategoryPrediction? prediction = added.prediction;
+
+  if (prediction == null && !transaction.income)
+    return (
+      title: "What was $amount for?",
+      body:
+          "Paid to $payee. Pick a category below, and $globalAppName will use it "
+          "next time.",
+    );
+
+  String label = added.category.name;
+  if (transaction.name.toLowerCase() != label.toLowerCase() &&
+      transaction.name != _readablePayee(added.payee))
+    label = "${transaction.name} ($label)";
+  String reason = switch (prediction?.reason) {
+    PredictionReason.payeeHistory => "Labelled like your earlier payments.",
+    PredictionReason.savedTitle => "Matches a title you use.",
+    PredictionReason.knownShop => "Recognised the shop.",
+    PredictionReason.shopName => "A guess from the shop's name.",
+    PredictionReason.place => "A guess: you've paid for this here before.",
+    PredictionReason.habit =>
+      "A guess: you paid about this much for this around this time before.",
+    null => "",
+  };
+  return (
+    title: "$amount added as $label",
+    body: ["$amount $direction $payee.", reason]
+        .where((part) => part != "")
+        .join(" "),
+  );
+}
+
+Future<void> _notify(AddedBankTransaction added) =>
+    _showNotification(added.transaction, describeAdded(added), alert: true);
+
+Future<void> _showNotification(
+    Transaction transaction, ({String title, String body}) text,
+    {required bool alert}) async {
+  try {
+    await flutterLocalNotificationsPlugin.show(
+      // Kept clear of the ids that reminders and upcoming transactions use
+      100000 + transaction.transactionPk.hashCode % 1000000000,
+      text.title,
+      text.body,
+      NotificationDetails(
+        android: AndroidNotificationDetails(
+          "bankMessages",
+          "Transactions from bank messages",
+          importance: Importance.high,
+          priority: Priority.high,
+          icon: _notificationIcon,
+          styleInformation: BigTextStyleInformation(text.body),
+          onlyAlertOnce: !alert,
+          actions: [
+            // Android shows at most three
+            for (TransactionCategory category
+                in await suggestCategories(transaction, limit: 2))
+              AndroidNotificationAction(
+                _categoryAction + category.categoryPk,
+                category.name,
+                cancelNotification: false,
+              ),
+            AndroidNotificationAction(
+              _editAction,
+              "Edit",
+              cancelNotification: false,
+              inputs: [
+                AndroidNotificationActionInput(label: "Type a category")
+              ],
+            ),
+          ],
+        ),
+      ),
+      payload: "openTransaction?transactionPk=" + transaction.transactionPk,
+    );
+  } catch (e) {
+    print("Could not notify: " + e.toString());
+  }
+}
+
+/// Other categories this transaction could have: first the ones used for
+/// similar amounts at similar times, then the ones used most.
+Future<List<TransactionCategory>> suggestCategories(Transaction transaction,
+    {required int limit}) async {
+  List<TransactionCategory> categories =
+      await database.getAllCategories(includeSubCategories: true);
+  Map<String, TransactionCategory> categoriesByPk = {
+    for (TransactionCategory category in categories)
+      category.categoryPk: category
+  };
+  Map<String, double> scores = {};
+  Place? place = _decodePlace((await _loadPlaces())[transaction.transactionPk]);
+  for (LabelledPayment past in await _loadHistory(categoriesByPk)) {
+    if (past.isIncome != transaction.income) continue;
+    String pk = past.label.subCategoryPk ?? past.label.categoryPk;
+    scores[pk] = (scores[pk] ?? 0) +
+        similarity(past,
+            amount: transaction.amount.abs(),
+            date: transaction.dateCreated,
+            place: place);
+  }
+  List<TransactionCategory> options = categories
+      .where((category) =>
+          category.income == transaction.income &&
+          category.categoryPk != "0" &&
+          category.name != needsLabelCategoryName &&
+          category.categoryPk !=
+              (transaction.subCategoryFk ?? transaction.categoryFk) &&
+          (category.mainCategoryPk == null ||
+              scores.containsKey(category.categoryPk)))
+      .toList();
+  Map<String, int> position = {
+    for (var (index, category) in options.indexed) category.categoryPk: index
+  };
+  options.sort((a, b) {
+    int byScore =
+        (scores[b.categoryPk] ?? 0).compareTo(scores[a.categoryPk] ?? 0);
+    return byScore != 0
+        ? byScore
+        : position[a.categoryPk]!.compareTo(position[b.categoryPk]!);
+  });
+  return options.take(limit).toList();
+}
+
+// ---- Changing the label from the notification ----
+
+/// Notification buttons always arrive in a separate isolate, even while the app
+/// is open. If it is, the app makes the change so that its screens update.
+@pragma("vm:entry-point")
+Future<void> onBackgroundNotification(NotificationResponse response) async {
+  String? transactionPk =
+      Uri.tryParse(response.payload ?? "")?.queryParameters["transactionPk"];
+  String? action = response.actionId;
+  if (transactionPk == null || action == null) return;
+  WidgetsFlutterBinding.ensureInitialized();
+  DartPluginRegistrant.ensureInitialized();
+
+  SendPort? app = IsolateNameServer.lookupPortByName(_appPortName);
+  if (app != null) {
+    ReceivePort reply = ReceivePort();
+    app.send([transactionPk, action, response.input, reply.sendPort]);
+    // The name stays registered after the app is closed, then nobody replies
+    bool received = await reply.first
+        .then((_) => true)
+        .timeout(Duration(seconds: 2), onTimeout: () => false);
+    reply.close();
+    if (received) return;
+  }
+  try {
+    await _withoutApp(
+        () => handleNotificationAction(transactionPk, action, response.input));
+  } catch (e) {
+    print("Could not change label: " + e.toString());
+  }
+}
+
+ReceivePort? _actionPort;
+void _listenForNotificationActions() {
+  _actionPort?.close();
+  _actionPort = ReceivePort()
+    ..listen((message) {
+      var [transactionPk, action, input, reply] = message as List;
+      (reply as SendPort).send(true);
+      handleNotificationAction(transactionPk, action, input);
+    });
+  IsolateNameServer.removePortNameMapping(_appPortName);
+  IsolateNameServer.registerPortWithName(_actionPort!.sendPort, _appPortName);
+}
+
+Future<void> handleNotificationAction(
+    String transactionPk, String action, String? input) async {
+  Transaction transaction;
+  try {
+    transaction = await database.getTransactionFromPk(transactionPk);
+  } catch (e) {
+    return; // Deleted in the meantime
+  }
+
+  TransactionCategory? category;
+  bool isNew = false;
+  if (action.startsWith(_categoryAction)) {
+    category = await database
+        .getCategoryInstanceOrNull(action.substring(_categoryAction.length));
+  } else if (action == _editAction && (input ?? "").trim() != "") {
+    (category, isNew) =
+        await _findOrCreateCategory(input!.trim(), income: transaction.income);
+  }
+  if (category == null) {
+    // Shown again, otherwise Android keeps the text field in a loading state
+    await _showNotification(transaction,
+        (title: "Nothing changed", body: "Tap Edit to type a category."),
+        alert: false);
+    return;
+  }
+
+  Transaction changed = await relabelTransaction(transaction, category);
+  await _showNotification(
+    changed,
+    (
+      title: "${_formatRupees(changed.amount.abs())} is now ${category.name}",
+      body: [
+        if (isNew) "Created the category ${category.name}.",
+        "$globalAppName will use it for the next payment to "
+            "${_readablePayee(_payeeFromNote(changed.note)) ?? "this payee"}.",
+      ].join(" "),
+    ),
+    alert: false,
+  );
+}
+
+Future<Transaction> relabelTransaction(
+    Transaction transaction, TransactionCategory category) async {
+  TransactionCategory? previous = await database.getCategoryInstanceOrNull(
+      transaction.subCategoryFk ?? transaction.categoryFk);
+  // A UPI ID says nothing, so the label is used as the title too
+  bool titleFollowsLabel =
+      transaction.name.contains("@") || transaction.name == previous?.name;
+  await database.createOrUpdateTransaction(transaction.copyWith(
+    name: titleFollowsLabel ? category.name : transaction.name,
+    categoryFk: category.mainCategoryPk ?? category.categoryPk,
+    subCategoryFk:
+        Value(category.mainCategoryPk == null ? null : category.categoryPk),
+  ));
+  return await database.getTransactionFromPk(transaction.transactionPk);
+}
+
+/// The category the user typed, allowing for small typing mistakes. Creates it
+/// if there is none like it.
+Future<(TransactionCategory, bool isNew)> _findOrCreateCategory(String typed,
+    {required bool income}) async {
+  List<TransactionCategory> categories =
+      (await database.getAllCategories(includeSubCategories: true))
+          .where((category) =>
+              category.income == income &&
+              category.categoryPk != "0" &&
+              category.name != needsLabelCategoryName)
+          .toList();
+  int? index = findTypedCategory(
+      typed, categories.map((category) => category.name).toList());
+  if (index != null) return (categories[index], false);
+
+  String name = typed.length > 50 ? typed.substring(0, 50) : typed;
+  name = name[0].toUpperCase() + name.substring(1);
+  return (await _createCategory(name, emoji: "🏷️", income: income), true);
+}
+
+Future<TransactionCategory> _createCategory(String name,
+    {required String emoji, required bool income}) async {
+  int rowId = await database.createOrUpdateCategory(
+    insert: true,
+    TransactionCategory(
+      categoryPk: "-1",
+      name: name,
+      colour: "0xFF78909C",
+      emojiIconName: emoji,
+      dateCreated: DateTime.now(),
+      dateTimeModified: null,
+      order: await database.getAmountOfCategories(),
+      income: income,
+    ),
+  );
+  return await (database.select(database.categories)
+        ..where((category) => category.rowId.equals(rowId)))
+      .getSingle();
+}

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 12 and newer. Where payments were made never leaves the phone. -->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="file" path="bank_message_places.json" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="file" path="bank_message_places.json" />
+    </device-transfer>
+</data-extraction-rules>
