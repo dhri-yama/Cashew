@@ -32,8 +32,7 @@ class _BankMessagesPageState extends State<BankMessagesPage>
   bool locationDenied = false;
   String locationAccess = "always";
   bool batteryUnrestricted = true;
-  List<PaymentApp> paymentApps = [];
-  Set<String> pickedApps = {};
+  bool readNotifications = false;
   bool notificationAccess = false;
 
   @override
@@ -58,15 +57,13 @@ class _BankMessagesPageState extends State<BankMessagesPage>
   Future<void> checkAccess() async {
     String access = await getLocationAccess();
     bool unrestricted = await isBatteryUnrestricted();
-    List<PaymentApp> apps = await getPaymentApps();
-    Set<String> picked = await getPickedPaymentApps();
+    bool reading = await isReadingNotifications();
     bool canReadNotifications = await hasNotificationAccess();
     if (mounted)
       setState(() {
         locationAccess = access;
         batteryUnrestricted = unrestricted;
-        paymentApps = apps;
-        pickedApps = picked;
+        readNotifications = reading;
         notificationAccess = canReadNotifications;
         if (access != "none") locationDenied = false;
       });
@@ -88,11 +85,9 @@ class _BankMessagesPageState extends State<BankMessagesPage>
     return access != "none";
   }
 
-  Future<bool> setReadApp(PaymentApp app, bool value) async {
-    Set<String> picked = {...pickedApps};
-    value ? picked.add(app.package) : picked.remove(app.package);
-    await pickPaymentApps(picked);
-    if (mounted) setState(() => pickedApps = picked);
+  Future<bool> setUseNotifications(bool value) async {
+    await setReadNotifications(value);
+    if (mounted) setState(() => readNotifications = value);
     if (value && !notificationAccess) await openNotificationAccess();
     return true;
   }
@@ -221,22 +216,19 @@ class _BankMessagesPageState extends State<BankMessagesPage>
             onTap: forgetSavedPlaces,
           ),
         if (enabled)
-          for (PaymentApp app in paymentApps)
-            SettingsContainerSwitch(
-              key: ValueKey(app.package),
-              title: app.name,
-              description: "Add payments from its notifications",
-              initialValue: pickedApps.contains(app.package),
-              onSwitched: (value) => setReadApp(app, value),
-              icon: outlined
-                  ? Icons.notifications_outlined
-                  : Icons.notifications_rounded,
-            ),
-        if (enabled && pickedApps.isNotEmpty && !notificationAccess)
+          SettingsContainerSwitch(
+            title: "Read notifications for transactions",
+            initialValue: readNotifications,
+            onSwitched: setUseNotifications,
+            icon: outlined
+                ? Icons.notifications_outlined
+                : Icons.notifications_rounded,
+          ),
+        if (enabled && readNotifications && !notificationAccess)
           SettingsContainer(
             title: "Allow notification access",
             description:
-                "Tap and turn it on for Kishmish. Android then shows it all notifications, but it only reads those of the apps chosen here. If it can't be turned on, open Kishmish's app info and choose \"Allow restricted settings\" from the menu in the top corner.",
+                "Tap and turn it on for Kishmish. Android then shows it all notifications, but it only reads those of payment apps. If it can't be turned on, open Kishmish's app info and choose \"Allow restricted settings\" from the menu in the top corner.",
             icon: outlined ? Icons.lock_outlined : Icons.lock_rounded,
             onTap: openNotificationAccess,
           ),

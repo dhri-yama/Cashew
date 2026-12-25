@@ -13,7 +13,7 @@ import androidx.core.app.NotificationManagerCompat
 /**
  * Hands payment notifications to the same code as bank messages, for wallets that
  * don't send any. Android shows it every notification, but anything that isn't
- * from an app the user picked is ignored.
+ * from a payment app is ignored.
  */
 class PaymentNotificationListener : NotificationListenerService() {
     /** Apps often post the same notification again */
@@ -21,7 +21,7 @@ class PaymentNotificationListener : NotificationListenerService() {
 
     override fun onNotificationPosted(posted: StatusBarNotification?) {
         val app = posted?.packageName ?: return
-        if (!BankMessages.isEnabled(this) || app !in pickedApps(this)) return
+        if (app !in paymentApps || !isEnabled(this) || !BankMessages.isEnabled(this)) return
         val notification = posted.notification ?: return
         val unwanted = Notification.FLAG_GROUP_SUMMARY or Notification.FLAG_ONGOING_EVENT
         if (notification.flags and unwanted != 0) return
@@ -46,8 +46,7 @@ class PaymentNotificationListener : NotificationListenerService() {
     companion object {
         const val SENDER_PREFIX = "app:"
 
-        /** Also listed under <queries> in the manifest, to see if they're installed */
-        private val supportedApps = listOf(
+        private val paymentApps = setOf(
             "in.amazon.mShop.android.shopping",
             "net.one97.paytm",
             "com.phonepe.app",
@@ -57,11 +56,11 @@ class PaymentNotificationListener : NotificationListenerService() {
         private fun preferences(context: Context) =
             context.getSharedPreferences("bank_messages", Context.MODE_PRIVATE)
 
-        fun pickedApps(context: Context): Set<String> =
-            preferences(context).getStringSet("notificationApps", null) ?: setOf()
+        fun isEnabled(context: Context) =
+            preferences(context).getBoolean("readNotifications", false)
 
-        fun setPickedApps(context: Context, apps: List<String>) =
-            preferences(context).edit().putStringSet("notificationApps", apps.toSet()).apply()
+        fun setEnabled(context: Context, enabled: Boolean) =
+            preferences(context).edit().putBoolean("readNotifications", enabled).apply()
 
         fun hasAccess(context: Context) =
             context.packageName in NotificationManagerCompat.getEnabledListenerPackages(context)
@@ -76,19 +75,5 @@ class PaymentNotificationListener : NotificationListenerService() {
             else Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
             context.startActivity(intent)
         }
-
-        /** The supported apps on this phone, with the name that the user knows */
-        fun installedApps(context: Context): List<Map<String, String>> =
-            supportedApps.mapNotNull { app ->
-                try {
-                    val info = context.packageManager.getApplicationInfo(app, 0)
-                    mapOf(
-                        "package" to app,
-                        "name" to context.packageManager.getApplicationLabel(info).toString()
-                    )
-                } catch (e: Exception) {
-                    null
-                }
-            }
     }
 }

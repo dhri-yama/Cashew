@@ -7,20 +7,11 @@ const String _appNotificationsKey = "bankMessagesAppNotifications";
 const String _appNote = "\nFrom an app's notification";
 const String _bankAndAppNote = "\nFrom the bank and an app's notification";
 
-typedef PaymentApp = ({String package, String name});
+Future<bool> isReadingNotifications() async =>
+    await _channel.invokeMethod<bool>("isReadingNotifications") ?? false;
 
-Future<List<PaymentApp>> getPaymentApps() async => [
-      for (Map app
-          in await _channel.invokeListMethod<Map>("notificationApps") ?? [])
-        (package: app["package"], name: app["name"])
-    ];
-
-Future<Set<String>> getPickedPaymentApps() async =>
-    (await _channel.invokeListMethod<String>("pickedNotificationApps") ?? [])
-        .toSet();
-
-Future<void> pickPaymentApps(Set<String> packages) =>
-    _channel.invokeMethod("pickNotificationApps", packages.toList());
+Future<void> setReadNotifications(bool value) =>
+    _channel.invokeMethod("setReadNotifications", value);
 
 Future<bool> hasNotificationAccess() async =>
     await _channel.invokeMethod<bool>("hasNotificationAccess") ?? false;

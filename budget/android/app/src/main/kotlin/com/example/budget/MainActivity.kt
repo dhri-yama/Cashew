@@ -48,12 +48,10 @@ class MainActivity: FlutterFragmentActivity() {
                 } catch (e: SecurityException) {
                     result.error("no_permission", e.message, null)
                 }
-                "notificationApps" ->
-                    result.success(PaymentNotificationListener.installedApps(this))
-                "pickedNotificationApps" ->
-                    result.success(PaymentNotificationListener.pickedApps(this).toList())
-                "pickNotificationApps" -> {
-                    PaymentNotificationListener.setPickedApps(this, call.arguments<List<String>>()!!)
+                "isReadingNotifications" ->
+                    result.success(PaymentNotificationListener.isEnabled(this))
+                "setReadNotifications" -> {
+                    PaymentNotificationListener.setEnabled(this, call.arguments as Boolean)
                     result.success(null)
                 }
                 "hasNotificationAccess" ->
