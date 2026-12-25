@@ -35,6 +35,10 @@ object BankMessages {
     fun setEnabled(context: Context, enabled: Boolean) =
         preferences(context).edit().putBoolean("enabled", enabled).apply()
 
+    /** Checks Splitwise about once an hour, also while the app is closed */
+    fun setSyncSplitwise(context: Context, enabled: Boolean) =
+        if (enabled) BankMessageJob.scheduleSync(context) else BankMessageJob.cancelSync(context)
+
     /** To the app if it's open, otherwise to a job. Main thread only. */
     fun deliver(context: Context, sender: String, body: String, date: Long) {
         val channel = appChannel
@@ -149,6 +153,12 @@ class BankMessageJob : JobService() {
     private var engine: FlutterEngine? = null
 
     override fun onStartJob(params: JobParameters): Boolean {
+        val channel = BankMessages.appChannel
+        if (params.jobId == SYNC_JOB_ID && channel != null) {
+            // The app is open, so it does this itself
+            channel.invokeMethod("syncSplitwise", null)
+            return false
+        }
         waiting.add(params)
         startNext()
         return true
@@ -179,13 +189,17 @@ class BankMessageJob : JobService() {
         MethodChannel(engine.dartExecutor.binaryMessenger, BankMessages.CHANNEL)
             .setMethodCallHandler { call, result ->
                 when (call.method) {
-                    "takePending" -> result.success(running.map {
-                        mapOf(
-                            "sender" to it.extras.getString("sender"),
-                            "body" to it.extras.getString("body"),
-                            "date" to it.extras.getLong("date")
-                        )
-                    })
+                    "takePending" -> result.success(
+                        running.filter { it.jobId != SYNC_JOB_ID }.map {
+                            mapOf(
+                                "sender" to it.extras.getString("sender"),
+                                "body" to it.extras.getString("body"),
+                                "date" to it.extras.getLong("date")
+                            )
+                        }
+                    )
+                    "shouldSyncSplitwise" ->
+                        result.success(running.any { it.jobId == SYNC_JOB_ID })
                     "findPlace" -> BankMessages.findPlace(this, result)
                     "backgroundDone" -> {
                         result.success(null)
@@ -215,6 +229,27 @@ class BankMessageJob : JobService() {
     }
 
     companion object {
+        /** Below the ids of messages */
+        private const val SYNC_JOB_ID = 499_999
+        private const val SYNC_INTERVAL = 60 * 60 * 1000L
+
+        private fun scheduler(context: Context) =
+            context.getSystemService(Context.JOB_SCHEDULER_SERVICE) as JobScheduler
+
+        /** Does nothing if it is scheduled already, that would start the hour again */
+        fun scheduleSync(context: Context) {
+            if (scheduler(context).allPendingJobs.any { it.id == SYNC_JOB_ID }) return
+            scheduler(context).schedule(
+                JobInfo.Builder(SYNC_JOB_ID, ComponentName(context, BankMessageJob::class.java))
+                    .setPeriodic(SYNC_INTERVAL)
+                    .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+                    .setPersisted(true)
+                    .build()
+            )
+        }
+
+        fun cancelSync(context: Context) = scheduler(context).cancel(SYNC_JOB_ID)
+
         fun schedule(context: Context, sender: String, body: String, date: Long) {
             val extras = PersistableBundle().apply {
                 putString("sender", sender)
@@ -227,8 +262,7 @@ class BankMessageJob : JobService() {
                 .setExtras(extras)
             if (Build.VERSION.SDK_INT >= 31) job.setExpedited(true)
             else job.setOverrideDeadline(0)
-            val scheduler =
-                context.getSystemService(Context.JOB_SCHEDULER_SERVICE) as JobScheduler
+            val scheduler = scheduler(context)
             if (scheduler.schedule(job.build()) != JobScheduler.RESULT_SUCCESS &&
                 Build.VERSION.SDK_INT >= 31
             ) {

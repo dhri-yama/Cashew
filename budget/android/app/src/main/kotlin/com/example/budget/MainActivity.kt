@@ -34,6 +34,10 @@ class MainActivity: FlutterFragmentActivity() {
                     BankMessages.setEnabled(this, call.arguments as Boolean)
                     result.success(null)
                 }
+                "setSyncSplitwise" -> {
+                    BankMessages.setSyncSplitwise(this, call.arguments as Boolean)
+                    result.success(null)
+                }
                 "activeFeatures" -> result.success(
                     mapOf(
                         "messages" to (BankMessages.isEnabled(this) && hasSmsPermission()),

@@ -26,7 +26,7 @@ import 'package:budget/pages/activityPage.dart';
 import 'package:flutter/material.dart' show RangeValues;
 part 'tables.g.dart';
 
-int schemaVersionGlobal = 46;
+int schemaVersionGlobal = 47;
 
 // To update and migrate the database, check the README
 
@@ -538,6 +538,65 @@ class Objectives extends Table {
   Set<Column> get primaryKey => {objectivePk};
 }
 
+enum SplitStatus {
+  /// Only in this app
+  notPosted,
+  posting,
+  posted,
+  failed,
+}
+
+enum SplitQuestion {
+  /// Paid by the user according to Splitwise, and several payments fit
+  whichPayment,
+
+  /// A payback in Splitwise that no bank message was found for
+  howPaidBack,
+
+  /// Answered, so it isn't asked again
+  answered,
+}
+
+/// An expense shared with friends, or a payback between them. What it changes
+/// in the accounts is explained in struct/splitwise/splitService.dart.
+@DataClassName('Split')
+class Splits extends Table {
+  TextColumn get splitPk => text().clientDefault(() => uuid.v4())();
+  // Null until it was posted
+  IntColumn get splitwiseId => integer().nullable().unique()();
+  IntColumn get groupId => integer().nullable()();
+  TextColumn get description => text()();
+  RealColumn get cost => real()();
+  // In lower case, as for wallets
+  TextColumn get currency => text()();
+  DateTimeColumn get date => dateTime()();
+  BoolColumn get isPayback => boolean().withDefault(const Constant(false))();
+  IntColumn get status => intEnum<SplitStatus>()();
+  TextColumn get error => text().nullable()();
+  // When it was first sent, to find it again if the answer got lost
+  DateTimeColumn get firstTried => dateTime().nullable()();
+  // Lists of SplitShare and SplitDebt
+  TextColumn get sharesJson => text()();
+  TextColumn get debtsJson => text()();
+  // The payment from or to the user's bank
+  TextColumn get paymentFk => text().nullable()();
+  // The part of it that isn't the user's own
+  TextColumn get othersFk => text().nullable()();
+  // The same money in the Splitwise account
+  TextColumn get splitwiseFk => text().nullable()();
+  // What a friend paid for the user
+  TextColumn get spendingFk => text().nullable()();
+  // Set while the user has to say which payment it is about
+  IntColumn get question => intEnum<SplitQuestion>().nullable()();
+  // The user deleted its payment here, but it still exists in Splitwise
+  BoolColumn get removed => boolean().withDefault(const Constant(false))();
+  DateTimeColumn get dateCreated =>
+      dateTime().clientDefault(() => new DateTime.now())();
+
+  @override
+  Set<Column> get primaryKey => {splitPk};
+}
+
 class TransactionWithCategory {
   final TransactionCategory category;
   final Transaction transaction;
@@ -688,6 +747,7 @@ class CategoryWithTotal {
   ScannerTemplates,
   DeleteLogs,
   Objectives,
+  Splits,
 ])
 class FinanceDatabase extends _$FinanceDatabase {
   // FinanceDatabase() : super(_openConnection());
@@ -1082,6 +1142,15 @@ class FinanceDatabase extends _$FinanceDatabase {
                 print(
                     "Migration Error: Error creating column objectives.endDate " +
                         e.toString());
+              }
+            },
+            from46To47: (m, schema) async {
+              print("46 to 47");
+              try {
+                await m.createTable(schema.splits);
+              } catch (e) {
+                print("Migration Error: Error creating table splits " +
+                    e.toString());
               }
             },
             from44To45: (m, schema) async {
