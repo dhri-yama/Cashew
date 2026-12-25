@@ -4,6 +4,7 @@ import android.app.job.JobInfo
 import android.app.job.JobParameters
 import android.app.job.JobScheduler
 import android.app.job.JobService
+import android.content.ActivityNotFoundException
 import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
@@ -60,13 +61,25 @@ object BankMessages {
         }
 
     /** Messages from [since] up to but not including [until], oldest first */
-    fun readInbox(context: Context, since: Long, until: Long): List<Map<String, Any?>> {
+    fun readInbox(
+        context: Context,
+        since: Long,
+        until: Long,
+        containing: String?
+    ): List<Map<String, Any?>> {
+        val filter = if (containing == null) "" else " AND ${Telephony.Sms.BODY} LIKE ?"
         val messages = mutableListOf<Map<String, Any?>>()
         context.contentResolver.query(
             Uri.parse("content://sms/inbox"),
-            arrayOf(Telephony.Sms.ADDRESS, Telephony.Sms.BODY, Telephony.Sms.DATE),
-            "${Telephony.Sms.DATE} >= ? AND ${Telephony.Sms.DATE} < ?",
-            arrayOf(since.toString(), until.toString()),
+            arrayOf(
+                Telephony.Sms.ADDRESS,
+                Telephony.Sms.BODY,
+                Telephony.Sms.DATE,
+                Telephony.Sms.THREAD_ID
+            ),
+            "${Telephony.Sms.DATE} >= ? AND ${Telephony.Sms.DATE} < ?$filter",
+            listOfNotNull(since.toString(), until.toString(), containing?.let { "%$it%" })
+                .toTypedArray(),
             "${Telephony.Sms.DATE} ASC"
         )?.use { cursor ->
             while (cursor.moveToNext()) {
@@ -74,12 +87,34 @@ object BankMessages {
                     mapOf(
                         "sender" to cursor.getString(0),
                         "body" to cursor.getString(1),
-                        "date" to cursor.getLong(2)
+                        "date" to cursor.getLong(2),
+                        "thread" to cursor.getLong(3)
                     )
                 )
             }
         }
         return messages
+    }
+
+    /** Android has no way to open one message, only its conversation */
+    fun openConversation(context: Context, thread: Long?, sender: String): Boolean {
+        val messagingApp = Telephony.Sms.getDefaultSmsPackage(context)
+        val targets = listOfNotNull(
+            thread?.let { Uri.parse("content://mms-sms/conversations/$it") }
+                ?.let { Intent(Intent.ACTION_VIEW, it).setPackage(messagingApp) },
+            Intent(Intent.ACTION_VIEW, Uri.fromParts("sms", sender, null)),
+            messagingApp?.let { context.packageManager.getLaunchIntentForPackage(it) }
+        )
+        for (intent in targets) {
+            try {
+                context.startActivity(intent)
+                return true
+            } catch (e: ActivityNotFoundException) {
+                // Not every messaging app knows the first ones
+            } catch (e: SecurityException) {
+            }
+        }
+        return false
     }
 }
 

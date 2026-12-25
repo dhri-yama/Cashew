@@ -1,4 +1,5 @@
 import 'package:budget/struct/bankMessages/appPaymentParser.dart';
+import 'package:budget/struct/bankMessages/bankAccounts.dart';
 
 // Turns a bank's SMS alert into a structured transaction.
 // Pure Dart with no Flutter or database dependencies, so it can be unit tested.
@@ -8,11 +9,22 @@ class BankMessage {
     required this.sender,
     required this.body,
     required this.date,
+    this.threadId,
   });
 
   final String sender;
   final String body;
   final DateTime date;
+
+  /// Android's number for the conversation, if the message is from the inbox
+  final int? threadId;
+}
+
+/// Money that stays with the user, so it is neither spent nor earned
+enum OwnMove {
+  /// What was bought with the card already counts
+  cardBill,
+  transfer,
 }
 
 class ParsedBankMessage {
@@ -25,6 +37,9 @@ class ParsedBankMessage {
     required this.date,
     this.isCashWithdrawal = false,
     this.isRefund = false,
+    this.account,
+    this.debitCard,
+    this.ownMove,
   });
 
   /// Always positive, see [isIncome] for the direction
@@ -42,6 +57,16 @@ class ParsedBankMessage {
 
   /// Money from an earlier payment that came back
   final bool isRefund;
+
+  /// Null for payments from a wallet app
+  final BankAccount? account;
+
+  /// The digits of a debit card, if the message also has the account it is for
+  final String? debitCard;
+
+  /// Set if the text says so. A transfer can also show from the message about
+  /// its other side.
+  final OwnMove? ownMove;
 }
 
 // Indian SMS headers look like "VM-HDFCBK-S". Banks not matched by the generic
@@ -104,13 +129,39 @@ final RegExp _notCompleted = RegExp(
   dotAll: true,
 );
 
-// A credit card bill being paid. The money only moved between own accounts.
-final RegExp _cardBillPayment = RegExp(
+// The card's message about its bill being paid
+final RegExp _cardBillReceived = RegExp(
   r"\bpayment of\b.{0,60}\b(?:received|credited)\b.{0,60}\bcard\b|"
-  r"\breceived\b.{0,60}\bpayment\b.{0,60}\bcard\b|"
+  r"\breceived\b.{0,60}\b(?:re)?payment\b.{0,60}\bcard\b|"
+  r"\brepayment\b.{0,40}\breceived\b|"
   r"\bcredited to your\b.{0,30}\bcard\b",
   caseSensitive: false,
   dotAll: true,
+);
+
+// The bank's message about paying a card bill. "To block your credit card" and
+// "thank you for using your credit card" are not that, so only words that can
+// come before the card's name are allowed in between.
+final RegExp _cardBillPaid = RegExp(
+  r"\b(?:credit ?card|cc)[ \-_/]*(?:bill|payment|pymt|pmt|dues|outstanding|repayment|autopay)|"
+  r"\b(?:towards|to|for)\s+(?:(?:the|your|my|own|payment|bill|dues|of|for|a|sbi|hdfc|icici|axis|kotak|idfc|first|rbl|yes|au|hsbc|indusind|federal|bob|citi|amex|bank|visa|rupay|mastercard|master)\s+){0,6}credit ?card\b(?!\s+(?:offer|customer care|helpline))",
+  caseSensitive: false,
+);
+
+// Who takes the money when a card bill is paid from another bank
+final RegExp _cardBillPayee = RegExp(
+  r"^(?:cred|cred ?club|cred ?ccbp|cred ?pay|cred ?bill|sbi ?cards?|sbi ?cards? and payment.*|one ?card|american express.*|amex)$|"
+  r"credit ?card|\bcc ?(?:bill|payment|pymt|pmt)\b|billdesk ?cc",
+  caseSensitive: false,
+);
+
+final RegExp _ownTransfer = RegExp(
+  r"\bself[ \-]?(?:transfer|trf|a/?c|acct|account)\b|"
+  r"\b(?:transfer(?:red)?|trf|sent|paid) to self\b|"
+  r"\b(?:neft|imps|rtgs|upi)\b[^\n]{0,40}[\s\-/]self\b|"
+  r"\b(?:to|from) (?:your |my )?own (?:a/?c|acct|account|bank)|"
+  r"\bbetween (?:your|my|own|your own|my own) (?:a/?c|acct|account)s?\b",
+  caseSensitive: false,
 );
 
 final RegExp _outgoing = RegExp(
@@ -155,6 +206,8 @@ bool isCompletedRefund(String body) {
 ParsedBankMessage? parseBankMessage(BankMessage message) {
   if (isFromApp(message)) return parseAppPayment(message);
   if (senderHeader(message.sender) == null) return null;
+  // CRED writes about bills that the card's bank writes about too
+  if (senderHeader(message.sender)!.startsWith("CRED")) return null;
   String body = message.body.replaceAll("\r", "").trim();
   if (!isKnownBank(message.sender) && !_ownAccountMoved.hasMatch(body))
     return null;
@@ -162,7 +215,6 @@ ParsedBankMessage? parseBankMessage(BankMessage message) {
   bool isRefund = isCompletedRefund(body);
   // "Credited towards reversal of failed UPI txn" did happen
   if (!isRefund && _notCompleted.hasMatch(body)) return null;
-  if (!isRefund && _cardBillPayment.hasMatch(body)) return null;
 
   // Alerts often name both sides: "Acct XX1 debited for Rs 5; SHOP credited".
   // Whatever happened to the user's own account is mentioned first.
@@ -176,29 +228,119 @@ ParsedBankMessage? parseBankMessage(BankMessage message) {
   double? amount = _parseAmount(body);
   if (amount == null || amount <= 0) return null;
 
-  String? accountEnding = _firstGroup(body, [
-    r"\bbank\s+[xX*]+(\d{3,6})\b",
-    r"\b(?:a/?c|acct|account|(?:one)?card)(?:\s*(?:no|number)\b\.?)?(?:\s*ending)?(?:\s+(?:with|in))?\s*[:.(]?\s*[xX*.]*\s*(\d{3,6})\b",
-  ]);
+  List<_AccountMention> mentions = _accountMentions(body);
   String? reference = _firstGroup(body, [
     r"\bUPI/(?:(?:P2[MAP]|DR|CR)/)?(\d{9,})",
     r"\b(?:ref(?:erence)?|refno|rrn|utr|txn|UPI)\s*(?:no|id|number|ref)?\s*(?:no)?\s*[.:]*\s*([A-Z]{0,6}\d{6,})",
   ]);
-  if (accountEnding == null && reference == null) return null;
+  if (mentions.isEmpty && reference == null) return null;
 
   bool isCashWithdrawal = !isIncome &&
       RegExp(r"\bwithdrawn\b|\bATM\b", caseSensitive: false).hasMatch(body);
 
+  // The other side's account can be mentioned too: "from A/c XX1 to A/c XX2"
+  List<_AccountMention> own = mentions
+      .where((mention) => !(isIncome ? mention.isSource : mention.isTarget))
+      .toList();
+  _AccountMention? debitCard =
+      own.where((m) => m.type == BankAccountType.debitCard).firstOrNull;
+  _AccountMention? mention =
+      own.where((m) => m.type != BankAccountType.debitCard).firstOrNull ??
+          debitCard;
+  String bank = bankFromHeader(senderHeader(message.sender)!);
+  bool aboutCard = bank == "SBI Card" ||
+      bank == "OneCard" ||
+      isIncome && _cardBillReceived.hasMatch(body);
+  BankAccount account = BankAccount(
+    bank: bank,
+    type: aboutCard
+        ? BankAccountType.creditCard
+        : mention?.type ?? BankAccountType.account,
+    ending: mention?.ending,
+  );
+  String? payee =
+      isCashWithdrawal ? null : _parsePayee(body, isIncome, isRefund);
+
   return ParsedBankMessage(
     amount: amount,
     isIncome: isIncome,
-    payee: isCashWithdrawal ? null : _parsePayee(body, isIncome, isRefund),
+    payee: payee,
     reference: reference,
-    accountEnding: accountEnding,
+    accountEnding: mention?.ending,
     date: message.date,
     isCashWithdrawal: isCashWithdrawal,
     isRefund: isRefund,
+    account: account,
+    debitCard: mention == debitCard ? null : debitCard?.ending,
+    ownMove: isRefund || isCashWithdrawal
+        ? null
+        : _findOwnMove(body, payee, account, isIncome),
   );
+}
+
+OwnMove? _findOwnMove(
+    String body, String? payee, BankAccount account, bool isIncome) {
+  if (isIncome) {
+    if (_cardBillReceived.hasMatch(body)) return OwnMove.cardBill;
+  } else if (!account.isCard &&
+      !RegExp(r"\bspent\b", caseSensitive: false).hasMatch(body)) {
+    if (_cardBillPaid.hasMatch(body) || isCardBillPayee(payee))
+      return OwnMove.cardBill;
+  }
+  return _ownTransfer.hasMatch(body) ? OwnMove.transfer : null;
+}
+
+/// Also for a payee that was saved without its message
+bool isCardBillPayee(String? payee) =>
+    payee != null &&
+    _cardBillPayee.hasMatch(
+        payee.split("@").first.replaceAll(RegExp(r"[^A-Za-z]+"), " ").trim());
+
+class _AccountMention {
+  const _AccountMention(this.ending, this.type,
+      {required this.isSource, required this.isTarget});
+  final String ending;
+  final BankAccountType type;
+
+  /// "from A/c XX1234", which for money coming in is the sender's
+  final bool isSource;
+
+  /// "to A/c XX1234", which for money going out is the receiver's
+  final bool isTarget;
+}
+
+final RegExp _accountNumber = RegExp(
+  r"\bbank\s+[xX*]+(\d{3,6})\b|"
+  r"\b((?:one)?card|a/?c|acct|account)(?:\s*(?:no|number)\b\.?)?(?:\s*ending)?(?:\s+(?:with|in))?\s*[:.(]?\s*[xX*.]*\s*(\d{3,6})\b",
+  caseSensitive: false,
+);
+
+List<_AccountMention> _accountMentions(String body) {
+  bool aboutDebitCard =
+      RegExp(r"\bdebit card\b", caseSensitive: false).hasMatch(body);
+  return [
+    for (RegExpMatch match in _accountNumber.allMatches(body))
+      if (body.substring(0, match.start).split("\n").last case String before)
+        _AccountMention(
+          match.group(1) ?? match.group(3)!,
+          !(match.group(2) ?? "").toLowerCase().endsWith("card")
+              ? BankAccountType.account
+              : RegExp(r"\bdebit\s*$", caseSensitive: false).hasMatch(before) ||
+                      aboutDebitCard &&
+                          !RegExp(r"\bcredit\s*$", caseSensitive: false)
+                              .hasMatch(before)
+                  ? BankAccountType.debitCard
+                  : BankAccountType.creditCard,
+          isSource: RegExp(
+                  r"\b(?:from|by)\s+(?:(?!your\b|to\b|in\b)\w+\s+){0,3}$",
+                  caseSensitive: false)
+              .hasMatch(before),
+          isTarget: RegExp(
+                  r"\b(?:to|towards|credited(?: to| in)?|beneficiary)\s+(?:(?!your\b)\w+\s+){0,4}$",
+                  caseSensitive: false)
+              .hasMatch(before),
+        )
+  ];
 }
 
 bool mentionsAmount(String body) =>

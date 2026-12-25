@@ -44,10 +44,18 @@ class MainActivity: FlutterFragmentActivity() {
                 "readInbox" -> try {
                     val since = call.argument<Number>("since")!!.toLong()
                     val until = call.argument<Number>("until")?.toLong() ?: Long.MAX_VALUE
-                    result.success(BankMessages.readInbox(this, since, until))
+                    val containing = call.argument<String>("containing")
+                    result.success(BankMessages.readInbox(this, since, until, containing))
                 } catch (e: SecurityException) {
                     result.error("no_permission", e.message, null)
                 }
+                "openConversation" -> result.success(
+                    BankMessages.openConversation(
+                        this,
+                        call.argument<Number>("thread")?.toLong(),
+                        call.argument<String>("sender")!!
+                    )
+                )
                 "isReadingNotifications" ->
                     result.success(PaymentNotificationListener.isEnabled(this))
                 "setReadNotifications" -> {

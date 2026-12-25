@@ -6,7 +6,10 @@ import 'dart:ui';
 
 import 'package:budget/database/tables.dart';
 import 'package:budget/functions.dart';
+import 'package:budget/pages/addWalletPage.dart'
+    show initializeBalanceCorrectionCategory;
 import 'package:budget/struct/bankMessages/appPaymentParser.dart';
+import 'package:budget/struct/bankMessages/bankAccounts.dart';
 import 'package:budget/struct/bankMessages/bankMessageParser.dart';
 import 'package:budget/struct/bankMessages/categoryPredictor.dart';
 import 'package:budget/struct/bankMessages/knownShops.dart';
@@ -26,6 +29,7 @@ import 'package:timezone/timezone.dart' as tz;
 
 part 'appPayments.dart';
 part 'orderQuestions.dart';
+part 'ownMoney.dart';
 
 // Adds transactions from the bank's SMS alerts and labels them.
 //
@@ -53,6 +57,8 @@ class AddedBankTransaction {
     required this.payee,
     required this.category,
     required this.prediction,
+    this.move,
+    this.otherSide,
   });
   final Transaction transaction;
   final String? payee;
@@ -60,6 +66,12 @@ class AddedBankTransaction {
 
   /// Null if there was nothing to base a category on
   final CategoryPrediction? prediction;
+
+  /// Set if the money stays with the user
+  final OwnMove? move;
+
+  /// The payment that was added before for the same move
+  final Transaction? otherSide;
 }
 
 // ---- Receiving messages ----
@@ -157,10 +169,12 @@ Future<void> scanMissedBankMessages() async {
 }
 
 /// Oldest first. [until] itself is not included.
-Future<List<BankMessage>> _readInbox(DateTime since, {DateTime? until}) async =>
+Future<List<BankMessage>> _readInbox(DateTime since,
+        {DateTime? until, String? containing}) async =>
     _decodeMessages(await _channel.invokeMethod("readInbox", {
       "since": since.millisecondsSinceEpoch,
       if (until != null) "until": until.millisecondsSinceEpoch,
+      if (containing != null) "containing": containing,
     }));
 
 enum FoundPaymentStatus {
@@ -264,6 +278,7 @@ List<BankMessage> _decodeMessages(dynamic messages) => [
           sender: message["sender"] ?? "",
           body: message["body"] ?? "",
           date: DateTime.fromMillisecondsSinceEpoch(message["date"]),
+          threadId: message["thread"],
         )
     ];
 
@@ -367,8 +382,25 @@ Future<AddedBankTransaction?> _addFromBankMessage(BankMessage message,
   KnownShop? shop = payee == null ? null : findKnownShop(payee);
   String note = _notePrefix +
       (payee ?? "unknown payee") +
-      (parsed.reference == null ? "" : "\nRef " + parsed.reference!);
+      (parsed.reference == null ? "" : "\nRef " + parsed.reference!) +
+      (parsed.account == null ? "" : _accountLine + parsed.account!.name);
   if (isFromApp(message)) note += _appNote;
+  // Shops send money to a card too, to give it back
+  OwnMove? move = parsed.isIncome && shop?.name != null ? null : parsed.ownMove;
+  Transaction? otherSide;
+  if (move == null) {
+    otherSide = await _findOtherSide(parsed, payee);
+    if (otherSide != null ||
+        payee != null &&
+            !parsed.isRefund &&
+            _isOwnPayee(payee, await _loadHistory(categoriesByPk)))
+      move = OwnMove.transfer;
+  } else if (move == OwnMove.cardBill && parsed.isIncome) {
+    otherSide = await _findBillPayment(parsed);
+  }
+  if (move != null)
+    return await _addOwnMove(message, parsed, payee, note, move, otherSide);
+
   if (await _mergeWithOtherSource(message, parsed, payee, note) ||
       await _findAddedFromOrder(parsed, payee, note) != null) {
     await _markSeen(message, parsed);
@@ -398,7 +430,7 @@ Future<AddedBankTransaction?> _addFromBankMessage(BankMessage message,
       note: note,
       categoryFk: category.categoryPk,
       subCategoryFk: prediction?.label.subCategoryPk,
-      walletFk: await _walletFor(parsed.accountEnding),
+      walletFk: await _accountFor(parsed),
       dateCreated: parsed.date,
       income: parsed.isIncome,
       paid: true,
@@ -418,6 +450,58 @@ Future<AddedBankTransaction?> _addFromBankMessage(BankMessage message,
     payee: payee,
     category: categoriesByPk[prediction?.label.subCategoryPk] ?? category,
     prediction: prediction,
+  );
+}
+
+Future<AddedBankTransaction?> _addOwnMove(
+  BankMessage message,
+  ParsedBankMessage parsed,
+  String? payee,
+  String note,
+  OwnMove move,
+  Transaction? otherSide,
+) async {
+  TransactionCategory category = await initializeBalanceCorrectionCategory();
+  int? rowId = await database.createOrUpdateTransaction(
+    insert: true,
+    Transaction(
+      transactionPk: "-1",
+      name: _titleOf(move),
+      amount: parsed.amount * (parsed.isIncome ? 1 : -1),
+      note: note,
+      categoryFk: category.categoryPk,
+      walletFk: await _accountFor(parsed),
+      dateCreated: parsed.date,
+      income: parsed.isIncome,
+      paid: true,
+      skipPaid: false,
+      methodAdded: MethodAdded.appLink,
+    ),
+  );
+  if (rowId == null) return null;
+  Transaction transaction = await database.getTransactionFromRowId(rowId);
+  await _markSeen(message, parsed);
+  await _rememberAutomaticLabel(transaction);
+
+  if (otherSide != null) {
+    // Only what the bank's number proves, not what merely fits
+    if (move == OwnMove.transfer &&
+        parsed.reference != null &&
+        parsed.reference == _referenceIn(otherSide.note)) {
+      await _rememberOwnPayee(payee);
+      await _rememberOwnPayee(_payeeFromNote(otherSide.note));
+    }
+    // A label that the user chose stays
+    if (!isOwnMove(otherSide) && _hasAutomaticLabel(otherSide))
+      otherSide = await _markAsOwnMove(otherSide, move);
+  }
+  return AddedBankTransaction(
+    transaction: transaction,
+    payee: payee,
+    category: category,
+    prediction: null,
+    move: move,
+    otherSide: otherSide,
   );
 }
 
@@ -647,6 +731,7 @@ Future<List<LabelledPayment>> _loadHistory(
   return [
     for (Transaction transaction in past)
       if (categoriesByPk[transaction.categoryFk] != null &&
+          !isOwnMove(transaction) &&
           categoriesByPk[transaction.categoryFk]!.name !=
               needsLabelCategoryName)
         LabelledPayment(
@@ -707,16 +792,9 @@ Future<TransactionCategory> _fallbackCategory(
       .firstWhere((category) => category.name == needsLabelCategoryName);
 }
 
-/// The account in rupees whose name contains the last digits, otherwise the
-/// selected one
-Future<String> _walletFor(String? accountEnding) async {
+/// The selected account, if it is in rupees
+Future<String> _selectedRupeeAccount() async {
   List<TransactionWallet> rupees = await _rupeeWallets();
-  if (accountEnding != null) {
-    for (TransactionWallet wallet in rupees) {
-      if (RegExp(r"(?<!\d)" + accountEnding + r"(?!\d)").hasMatch(wallet.name))
-        return wallet.walletPk;
-    }
-  }
   String? selected = appStateSettings["selectedWalletPk"];
   return (rupees.where((wallet) => wallet.walletPk == selected).firstOrNull ??
           rupees.first)
@@ -882,6 +960,14 @@ String _formatRupees(double value) =>
     "₹" + value.toStringAsFixed(value == value.roundToDouble() ? 0 : 2);
 
 String describeParsedBankMessage(ParsedBankMessage parsed) {
+  if (parsed.ownMove == OwnMove.cardBill)
+    return _formatRupees(parsed.amount) + " credit card bill, not counted";
+  if (parsed.ownMove == OwnMove.transfer)
+    return _formatRupees(parsed.amount) + " between your accounts, not counted";
+  return describePayment(parsed);
+}
+
+String describePayment(ParsedBankMessage parsed) {
   if (parsed.isCashWithdrawal)
     return _formatRupees(parsed.amount) + " cash withdrawal";
   if (parsed.isRefund)
@@ -893,6 +979,8 @@ String describeParsedBankMessage(ParsedBankMessage parsed) {
 }
 
 ({String title, String body}) describeAdded(AddedBankTransaction added) {
+  if (added.move != null)
+    return _describeOwnMove(added.transaction, added.move!);
   Transaction transaction = added.transaction;
   String amount = _formatRupees(transaction.amount.abs());
   String payee = _readablePayee(added.payee) ?? "an unnamed payee";
@@ -930,8 +1018,18 @@ String describeParsedBankMessage(ParsedBankMessage parsed) {
   );
 }
 
-Future<void> _notify(AddedBankTransaction added) =>
-    _showNotification(added.transaction, describeAdded(added), alert: true);
+Future<void> _notify(AddedBankTransaction added) async {
+  Transaction? otherSide = added.otherSide;
+  // The notification about the other side is corrected instead of adding one
+  if (otherSide != null) {
+    if (isOwnMove(otherSide))
+      await _showNotification(
+          otherSide, _describeOwnMove(otherSide, added.move!),
+          alert: false);
+    return;
+  }
+  await _showNotification(added.transaction, describeAdded(added), alert: true);
+}
 
 Future<void> _showNotification(
     Transaction transaction, ({String title, String body}) text,
@@ -965,7 +1063,8 @@ Future<void> _showNotification(
               "Edit",
               cancelNotification: false,
               inputs: [
-                AndroidNotificationActionInput(label: "Type a category")
+                AndroidNotificationActionInput(
+                    label: "Type a category or \"transfer\"")
               ],
             ),
           ],
@@ -1080,6 +1179,14 @@ Future<void> handleNotificationAction(
     return; // Deleted in the meantime
   }
 
+  if (action == _editAction && _saysOwnTransfer(input ?? "")) {
+    Transaction changed = await markAsOwnTransfer(transaction);
+    await _showNotification(
+        changed, _describeOwnMove(changed, OwnMove.transfer),
+        alert: false);
+    return;
+  }
+
   TransactionCategory? category;
   bool isNew = false;
   if (action.startsWith(_categoryAction)) {
@@ -1097,6 +1204,9 @@ Future<void> handleNotificationAction(
     return;
   }
 
+  // Corrects a wrong guess, so the next payment shouldn't follow it either
+  if (isOwnMove(transaction))
+    await _forgetOwnPayee(_payeeFromNote(transaction.note));
   Transaction changed = await relabelTransaction(transaction, category);
   await _showNotification(
     changed,
@@ -1119,8 +1229,13 @@ Future<Transaction> relabelTransaction(
   // A UPI ID says nothing, so the label is used as the title too
   bool titleFollowsLabel =
       transaction.name.contains("@") || transaction.name == previous?.name;
+  String? payee = _payeeFromNote(transaction.note);
   await database.createOrUpdateTransaction(transaction.copyWith(
-    name: titleFollowsLabel ? category.name : transaction.name,
+    name: isOwnMove(transaction)
+        ? _readablePayee(payee) ?? category.name
+        : titleFollowsLabel
+            ? category.name
+            : transaction.name,
     categoryFk: category.mainCategoryPk ?? category.categoryPk,
     subCategoryFk:
         Value(category.mainCategoryPk == null ? null : category.categoryPk),

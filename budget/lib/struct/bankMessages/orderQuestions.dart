@@ -217,7 +217,8 @@ Future<Transaction?> _findAddedFromOrder(
         .getSingleOrNull();
     if (added == null || (added.amount.abs() - parsed.amount).abs() >= 0.01)
       continue;
-    await database.createOrUpdateTransaction(added.copyWith(note: note));
+    await database.createOrUpdateTransaction(
+        added.copyWith(note: note, walletFk: await _accountFor(parsed)));
     order.state = OrderState.paidFromBank;
     await _saveOrderQuestions(orders);
     return added;
@@ -441,7 +442,7 @@ Future<AddedBankTransaction> _addOrder(OrderQuestion order) async {
       categoryFk: category.mainCategoryPk ?? category.categoryPk,
       subCategoryFk:
           category.mainCategoryPk == null ? null : category.categoryPk,
-      walletFk: await _walletFor(null),
+      walletFk: await _selectedRupeeAccount(),
       dateCreated: order.date,
       income: false,
       paid: true,
