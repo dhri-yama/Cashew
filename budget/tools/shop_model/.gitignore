@@ -1,5 +1,6 @@
-rg.json
-in.parquet
-d.pkl
-m16.npz
 __pycache__/
+d.pkl
+bad.pkl
+m.npz
+in.parquet
+rg.json

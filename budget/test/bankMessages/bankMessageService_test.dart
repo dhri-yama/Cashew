@@ -67,7 +67,10 @@ void main() {
         "Groceries");
     expect(
         (await add(pay("zeptonow@ybl", 90, night))).category.name, "Groceries");
-    expect((await add(pay("STEAM GAMES", 90, night))).prediction, isNull);
+    expect((await add(pay("STEAM GAMES", 90, night))).category.name,
+        "Entertainment");
+    // "Steam" is not tea
+    expect(findKnownShop("Steam Traders"), isNull);
   });
 
   test("Domino's is recognised however the bank writes it", () async {

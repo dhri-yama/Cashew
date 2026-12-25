@@ -13,15 +13,26 @@ C={
 'health':'pharmacy hospital doctors_office dental_clinic general_dentistry health_care diagnostic_imaging laboratory_testing physical_therapy outpatient_care_facility dermatology obstetrics_and_gynecology pediatric_clinic optometry orthopedics medical_supply_store vision_or_eye_care_clinic gym fitness_trainer yoga_studio veterinarian',
 'beauty':'beauty_salon hair_salon spa barber makeup_artist nail_salon beauty_supply_store skin_care_and_makeup massage_therapy',
 }
-M={t:k for k,v in C.items() for t in v.split()}
+# Less typical places of a type, which would otherwise count as "other"
+MORE={
+'bills':'natural_gas_utility_provider telecommunications_service telecommunications_company internet_service_provider electric_utility_provider water_utility_provider utility_provider public_utility_provider cable_tv_service energy_company mobile_phone_service_provider',
+'transit':'auto_detailing automotive_service auto_company battery_store motorcycle_dealer auto_dealer motorsport_vehicle_dealer towing_service truck_dealer used_auto_dealer auto_body_shop',
+'travel':'guest_house campground motel inn cottage bus_service airline private_lodging passport_and_visa_service',
+'shopping':'building_supply_store nursery_and_gardening_store textile_manufacturer jewelry_and_watches_manufacturer computer_hardware_company mobile_phone_repair electronic_equipment_supplier tailor clothing_alteration_service',
+'beauty':'tattoo_and_piercing aesthetician cosmetic_product_manufacturer',
+'entertainment':'dance_club zoo museum aquarium nightclub',
+'health':'surgery medical_service_organization medical_service naturopathic_medicine blood_and_plasma_donation_center dental_service eye_care_clinic fitness_studio counseling',
+}
+M={t:k for d in (C,MORE) for k,v in d.items() for t in v.split()}
 skip={'shopping','food_and_drink','professional_service','historic_site','event_or_party_service','arts_and_entertainment','manufacturer',None,'party_and_event_planning','stadium_arena','sport_or_fitness_facility','medical_service','naturopathic_medicine','pharmaceutical_company','warehouse_club_store','travel_and_transportation','automotive_service','auto_dealer','motorcycle_dealer','food_beverage_distributor','farm','agriculture'}
 T=pq.read_table('in.parquet').to_pydict()
 def norm(s): return re.sub('[^a-z]+',' ',re.sub("['’`]",'',s.lower())).strip()
+skip-=set(M)
 rows={}
 for n,c,t in zip(T['name'],T['conf'],T['tax']):
     if not n or c<0.5 or t in skip: continue
     if sum(ch.isalpha() and ord(ch)>591 for ch in n)>2: continue
-    k=M.get(t) or ('dining' if t.endswith('restaurant') else 'other')
+    k=M.get(t) or ('shopping' if t.endswith('_store') else None) or ('dining' if t.endswith('restaurant') else 'other')
     n=re.split(r'\s[-–|]\s|[|(,:•]|\s-|-\s',n)[0]
     n=norm(n)
     if len(n)<4 or len(n)>60: continue

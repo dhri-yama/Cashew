@@ -5,6 +5,7 @@ import 'package:budget/database/tables.dart';
 import 'package:budget/struct/bankMessages/bankMessageParser.dart';
 import 'package:budget/struct/bankMessages/bankMessageService.dart';
 import 'package:budget/struct/bankMessages/categoryPredictor.dart';
+import 'package:budget/struct/bankMessages/knownBrands.dart';
 import 'package:budget/struct/bankMessages/knownShops.dart';
 import 'package:budget/struct/bankMessages/shopModel.dart';
 import 'package:budget/struct/databaseGlobal.dart';
@@ -36,10 +37,55 @@ void main() {
       expect(model.guess(payee), isNull, reason: payee);
   });
 
+  test("recognises most of the names it wasn't made from", () async {
+    ShopModel model = await ShopModel.load();
+    int shops = 0, right = 0, wrong = 0, others = 0, falselyGuessed = 0;
+    List<String> lines =
+        await File("tools/shop_model/names_test.csv").readAsLines();
+    for (String line in lines.skip(1)) {
+      List<String> cells = line.split(",");
+      String type = cells[cells.length - 2];
+      String payee = cells
+          .sublist(0, cells.length - 2)
+          .join(",")
+          .replaceAll(RegExp(r'^"|"$'), "");
+      String? guess =
+          (findKnownShop(payee)?.type ?? model.guess(payee)?.$1)?.name;
+      if (type == "other") {
+        others++;
+        if (guess != null) falselyGuessed++;
+        continue;
+      }
+      shops++;
+      // A tea shop also sells snacks
+      const Set<String> food = {"tea", "dining"};
+      if (guess == type || food.containsAll([guess, type]))
+        right++;
+      else if (guess != null) wrong++;
+    }
+    print("$right right and $wrong wrong of $shops shops, "
+        "$falselyGuessed guesses for $others others");
+    expect(right / shops, greaterThan(0.9));
+    expect(wrong / shops, lessThan(0.03));
+    expect(falselyGuessed / others, lessThan(0.05));
+  });
+
+  test("brand texts are unique and usable", () {
+    Set<String> texts = {};
+    for (Map<String, String> brands in knownBrands.values)
+      for (String text in brands.values.expand((keys) => keys.split("|"))) {
+        expect(texts.add(text.trim()), isTrue, reason: text);
+        expect(text, matches(RegExp(r"^ ?[a-z]+( [a-z]+)* ?$")));
+      }
+  });
+
   test("a name takes little time", () async {
     ShopModel model = await ShopModel.load();
     Stopwatch watch = Stopwatch()..start();
-    for (int i = 0; i < 1000; i++) model.classify("SRI KRISHNA TIFFINS $i");
+    for (int i = 0; i < 1000; i++) {
+      findKnownShop("SRI KRISHNA TIFFINS $i");
+      model.classify("SRI KRISHNA TIFFINS $i");
+    }
     print("${watch.elapsedMicroseconds / 1000} µs per name");
     expect(watch.elapsedMilliseconds, lessThan(1000));
   });
