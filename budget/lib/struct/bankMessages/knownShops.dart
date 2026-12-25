@@ -27,6 +27,8 @@ const Map<String, KnownShop> _shops = {
   "zomato": KnownShop(ShopType.dining, "Zomato"),
   "eatclub": KnownShop(ShopType.dining, "EatClub"),
   "dominos": KnownShop(ShopType.dining, "Domino's"),
+  // The company that runs Domino's in India
+  "jubilant food": KnownShop(ShopType.dining, "Domino's"),
   "mcdonald": KnownShop(ShopType.dining, "McDonald's"),
   "burger king": KnownShop(ShopType.dining, "Burger King"),
   "starbucks": KnownShop(ShopType.dining, "Starbucks"),
@@ -127,6 +129,7 @@ KnownShop? findKnownShop(String payee) {
           .toLowerCase()
           .split("@")
           .first
+          .replaceAll(RegExp(r"['’`]"), "")
           .replaceAll(RegExp(r"[^a-z]+"), " ")
           .trim() +
       " ";

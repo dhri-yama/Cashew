@@ -69,6 +69,19 @@ void main() {
     expect((await add(pay("STEAM GAMES", 90, night))).prediction, isNull);
   });
 
+  test("Domino's is recognised however the bank writes it", () async {
+    for (String payee in [
+      "Dominos Pizza",
+      "DOMINO'S PIZZA",
+      "JUBILANT FOODWORKS LTD",
+      "dominospizza@ybl",
+    ]) {
+      AddedBankTransaction added = await add(pay(payee, 450, night));
+      expect(added.category.name, "Dining", reason: payee);
+      expect(added.transaction.name, "Domino's", reason: payee);
+    }
+  });
+
   test("a payee is remembered after one label", () async {
     AddedBankTransaction first = await add(pay("paytmqr2810@paytm", 20, night));
     expect(first.category.name, needsLabelCategoryName);
