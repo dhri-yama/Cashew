@@ -156,7 +156,7 @@ void main() {
         ShopType.bills,
         "Bajaj Finance"
       ),
-      "SBI Life Insurance": (ShopType.bills, null),
+      "SBI Life Insurance": (ShopType.bills, "SBI Life"),
       "GOOGLE INDIA PVT LTD": (ShopType.entertainment, "Google"),
       "GOOGLE PLAY": (ShopType.entertainment, "Google Play"),
       "APPLE.COM/BILL": (ShopType.entertainment, "Apple"),

@@ -1,6 +1,7 @@
 import 'dart:math';
 
 import 'package:budget/struct/bankMessages/knownBrands.dart';
+import 'package:budget/struct/bankMessages/knownNames.dart';
 
 // Shops that can be recognised before the user has labelled anything.
 
@@ -17,6 +18,7 @@ enum ShopType {
   beauty,
   investments,
   cash,
+  education,
 }
 
 class KnownShop {
@@ -30,15 +32,36 @@ class KnownShop {
 /// General words for what a shop sells, tried after the brands. The payee's own
 /// name is kept. Longer words are tried first, except [_lastWords].
 const Map<ShopType, String> _words = {
-  ShopType.shopping: "duty free|dutyfree",
+  ShopType.shopping: "duty free|dutyfree|xerox|photo studio|photostat|photo stat"
+      "|photo state|photocopy|photo copy|digital studio|colour lab|color lab"
+      "|printing press|digital print|flex print|laundry|dry clean|dryclean"
+      "|electricals|electric works|steel cent|plastic cent|glass works"
+      "|courier|varity store|verity store|kangan store|school uniform"
+      "|school bag|uniforms|computer services|computer cent|kids world"
+      "|krishi seva kendra|krishi sewa kendra|krushi seva kendra|khad beej"
+      "|khad bij|tent house|battery house",
+  ShopType.groceries: "pan shop|pan bidi|pan cent|pan parlo|pan house|pan palace"
+      "|pan mahal|pan mandir|pan dukan|pan bhandar|pan stall|paan|beeda stall"
+      "|beda stall|bida stall|bidi shop|betel shop|tender coconut|coconut water"
+      "|coconut shop|coconut cent|coconut point|nariyal pani|chiken cent"
+      "|chikan cent|chikan corner|chikan shop|meat shop|meat corner|meat house"
+      "|matan shop|fish point|floor mill|flor mill|flour mill|dal mill"
+      "|dall mill|atta chakki|gernal stor|garnal stor|genrel stor|genral stor"
+      "|ganaral stor|jarnal stor|janral stor|consumers cooperative stor"
+      "|fal dukan|baniya",
+  ShopType.dining: "nashta|nasta |bhojnalay|bhojanalay|poori stall|soup stall"
+      "|bajji stall|corn stall|gobi corner|rice corner|sev bhandar"
+      "|chana bhandar|chart bhandar|pani puri|fast food|wine shop|wine cent"
+      "|wine and beer|beer and wine|english wine| wines |beer shop"
+      "|imfl off shop|fl off shop|state beverages|permit room|parmit room",
   ShopType.investments: "mutual fund|mutualfund|asset management|stock broking"
       "|stockbroking|stock broker|share broking| amc | sip |clearing corp"
       "|fixed deposit|recurring deposit|pension system|pension fund| ppf "
       "| demat |digital gold|digigold",
   ShopType.cash: "cash withdrawal|cash wdl|atm wdl|atm withdrawal|atm cash",
-  ShopType.transit:
-      "service station|toll plaza|tyre works|call taxi|car wash| parking"
-          "|carwash| tyres| cng",
+  ShopType.transit: "kisan seva kendra|kisan sewa kendra|kishan seva kendra"
+      "|kishan sewa kendra|kissan seva kendra|kissan sewa kendra|service station|auto electric works|auto electric|bus stop|toll plaza|tyre works|call taxi|car wash| parking"
+      "|carwash| tyres| cng",
   ShopType.travel:
       "state road transport|state transport corp|road transport corp"
           "|tours and travel|tour and travel|tours travel|tour travel| travels ",
@@ -88,6 +111,40 @@ const List<(ShopType, String)> _lastWords = [
   (ShopType.groceries, "kirana"),
   (ShopType.groceries, "supermarket"),
   (ShopType.groceries, "provision"),
+  (ShopType.beauty, "beauty"),
+  (ShopType.beauty, "makeup"),
+  (ShopType.beauty, "make up"),
+  (ShopType.beauty, "makeover"),
+  (ShopType.beauty, " salon"),
+  (ShopType.beauty, " saloon"),
+  (ShopType.health, "fitness"),
+  (ShopType.health, " yoga"),
+  (ShopType.beauty, "bridal"),
+  (ShopType.travel, " hostel"),
+  (ShopType.education, "vidyalaya"),
+  (ShopType.education, "vidyalayam"),
+  (ShopType.education, "vidyaniketan"),
+  (ShopType.education, "vidya niketan"),
+  (ShopType.education, "vidyapeeth"),
+  (ShopType.education, "vidya mandir"),
+  (ShopType.education, "vidya bhavan"),
+  (ShopType.education, "gurukul"),
+  (ShopType.education, "tutorial"),
+  (ShopType.education, "tuition"),
+  (ShopType.education, "coaching"),
+  (ShopType.education, "montessori"),
+  (ShopType.education, "kindergarten"),
+  (ShopType.education, " convent "),
+  (ShopType.education, "education"),
+  (ShopType.education, " school"),
+  (ShopType.education, "playschool"),
+  (ShopType.education, "preschool"),
+  (ShopType.education, " college"),
+  (ShopType.education, "university"),
+  (ShopType.education, " academy"),
+  (ShopType.education, "institute of"),
+  (ShopType.education, "training institute"),
+  (ShopType.education, "computer institute"),
 ];
 
 List<(String, KnownShop)> _expand(
@@ -142,6 +199,7 @@ const Map<ShopType, List<String>> _categoryWords = {
   ShopType.beauty: ["beauty", "salon", "grooming", "personal care"],
   ShopType.investments: ["invest", "mutual", "stock", "saving"],
   ShopType.cash: ["cash", "atm"],
+  ShopType.education: ["education", "school", "tuition", "course", "college"],
 };
 
 /// What to create if the user has no category that suits a type
@@ -158,24 +216,25 @@ const Map<ShopType, (String name, String emoji)> categoryForNewType = {
   ShopType.beauty: ("Beauty", "💇"),
   ShopType.investments: ("Investments", "📈"),
   ShopType.cash: ("Cash", "💵"),
+  ShopType.education: ("Education", "🎓"),
 };
 
 // Too short or too common to look for inside a longer name
-const Map<String, KnownShop> _wholeNames = {
+final Map<String, KnownShop> _wholeNames = {
+  for (var MapEntry(key: type, value: names) in brandsByWholeName.entries)
+    for (String name in names.split("|"))
+      lettersOf(name): KnownShop(type, name),
   // Mostly charges for Google Play and subscriptions
-  "google": KnownShop(ShopType.entertainment, "Google"),
-  "google services": KnownShop(ShopType.entertainment, "Google"),
-  "google digital services": KnownShop(ShopType.entertainment, "Google"),
-  "apple": KnownShop(ShopType.entertainment, "Apple"),
-  "apple services": KnownShop(ShopType.entertainment, "Apple"),
-  "h m": KnownShop(ShopType.shopping, "H&M"),
-  "h and m": KnownShop(ShopType.shopping, "H&M"),
-  "hnm": KnownShop(ShopType.shopping, "H&M"),
-  "atm": KnownShop(ShopType.cash, "Cash withdrawal"),
+  "google": const KnownShop(ShopType.entertainment, "Google"),
+  "google services": const KnownShop(ShopType.entertainment, "Google"),
+  "google digital services": const KnownShop(ShopType.entertainment, "Google"),
+  "apple": const KnownShop(ShopType.entertainment, "Apple"),
+  "apple services": const KnownShop(ShopType.entertainment, "Apple"),
+  "h m": const KnownShop(ShopType.shopping, "H&M"),
+  "h and m": const KnownShop(ShopType.shopping, "H&M"),
+  "hnm": const KnownShop(ShopType.shopping, "H&M"),
+  "atm": const KnownShop(ShopType.cash, "Cash withdrawal"),
 };
-
-final RegExp _company = RegExp(
-    r"\s+(?:pvt|private|ltd|limited|llp|llc|inc|pte|india|com|in)(?=\s|$)");
 
 final RegExp _mandate = RegExp(
   r"^(?:TP\s+)?(?:e-?)?(?:NACH|ACH|ECS)(?:[\s\-/_:]+(?:DEBIT|DR|D|CREDIT|CR|C)(?=[\s\-/_:]))?[\s\-/_:]+",
@@ -218,14 +277,26 @@ String lettersOf(String payee) => payee
     .replaceAll(RegExp(r"[^a-z]+"), " ")
     .trim();
 
+final Set<String> _wordsAfterBrand = wordsAfterBrand.split(" ").toSet();
+
+/// "WOODLAND NOIDA" and "ZARA INDIA PVT LTD" are the names without the rest
+KnownShop? _findWholeName(String letters) {
+  List<String> words = letters.split(" ");
+  while (words.isNotEmpty) {
+    KnownShop? shop = _wholeNames[words.join(" ")];
+    if (shop != null) return shop;
+    if (!_wordsAfterBrand.contains(words.removeLast())) return null;
+  }
+  return null;
+}
+
 KnownShop? findKnownShop(String payee) {
   bool isFund =
       _mandateForFund.hasMatch(payee.trim().replaceFirst(_mandate, "")) &&
           _mandate.hasMatch(payee.trim());
   payee = cleanPayee(payee);
   String letters = lettersOf(payee);
-  KnownShop? whole = _wholeNames[letters] ??
-      _wholeNames[letters.replaceAll(_company, "").trim()];
+  KnownShop? whole = _findWholeName(letters);
   if (whole != null) return whole;
   String name = " $letters ";
   for (var (key, shop) in _shops) {
