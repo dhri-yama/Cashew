@@ -1,0 +1,102 @@
+# Builds Kishmish and publishes it as a release, which Obtainium picks up.
+#
+# Runs when main changes, and does nothing if the version in budget/pubspec.yaml
+# was already published. So to publish a new version, raise that version.
+#
+# Needs the secret SIGNING_KEY: a base64 encoded .tar.gz with release.jks and
+# key.properties. The app can only be updated with that same key.
+name: Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency: release
+
+env:
+  FLUTTER_VERSION: 3.19.6
+  FLUTTER_SHA256: db6742a20626d0d2a089eb41ad61b9b2138b996679911e9c8268c1f896191f97
+  CERTIFICATE_SHA256: 180ed1fdb7a1ca3c8cb87b1e588723a6e35c3b90274e440ca101c9289511e7e6
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check whether this version is new
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(sed -nE 's/^version: *([0-9.]+)\+[0-9]+.*/\1/p' budget/pubspec.yaml)
+          test -n "$version"
+          published=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[].tag_name')
+          if grep -qxF "$version" <<< "$published"; then
+            echo "$version is already published"
+          else
+            echo "new=$version" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Unpack the signing key
+        if: steps.version.outputs.new
+        env:
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+        run: |
+          if [ -z "$SIGNING_KEY" ]; then
+            echo "::error::Add the secret SIGNING_KEY in the repository's settings, then run this again."
+            exit 1
+          fi
+          mkdir "$RUNNER_TEMP/signing"
+          tr -d '[:space:]' <<< "$SIGNING_KEY" | base64 -d | tar -xz -C "$RUNNER_TEMP/signing"
+          sed "s|^storeFile=.*|storeFile=$RUNNER_TEMP/signing/release.jks|" \
+            "$RUNNER_TEMP/signing/key.properties" > budget/android/key.properties
+
+      - name: Install Flutter
+        if: steps.version.outputs.new
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/flutter.tar.xz" \
+            "https://storage.googleapis.com/flutter_infra_release/releases/stable/linux/flutter_linux_$FLUTTER_VERSION-stable.tar.xz"
+          echo "$FLUTTER_SHA256  $RUNNER_TEMP/flutter.tar.xz" | sha256sum -c
+          tar -xJf "$RUNNER_TEMP/flutter.tar.xz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+          echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
+
+      - name: Test
+        if: steps.version.outputs.new
+        working-directory: budget
+        run: |
+          sudo apt-get update -q && sudo apt-get install -qy libsqlite3-dev
+          flutter pub get --enforce-lockfile
+          flutter test test/bankMessages
+
+      - name: Build
+        if: steps.version.outputs.new
+        working-directory: budget
+        run: flutter build apk --release --target-platform android-arm64 --split-per-abi
+
+      - name: Publish
+        if: steps.version.outputs.new
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.new }}
+        run: |
+          apk="$RUNNER_TEMP/kishmish-$VERSION.apk"
+          cp budget/build/app/outputs/flutter-apk/app-arm64-v8a-release.apk "$apk"
+          # A different key would make the update impossible to install
+          apksigner=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
+          "$apksigner" verify --print-certs "$apk" | grep -F "$CERTIFICATE_SHA256"
+          gh release create "$VERSION" "$apk" --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --title "Kishmish $VERSION" --generate-notes
+
+      - name: Remove the signing key
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/signing" budget/android/key.properties
