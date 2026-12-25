@@ -607,17 +607,18 @@ class _ConnectSplitwisePageState extends State<ConnectSplitwisePage> {
         SplitText(connected
             ? "Connected as ${splitwiseMe()?.name}. Your share of what friends add in Splitwise is counted here, and what you split here can be posted there."
             : "Connect your Splitwise account to split payments with your friends and groups. Only your own share then counts as spending."),
-        SplitHeading(connected ? "Use another key" : "1. Get a key"),
-        if (!connected)
-          SplitText(
-              "Sign in on Splitwise's page and register an application. Any name works, and the homepage can be any address. Then choose \"Create API key\" and copy the key."),
+        SplitHeading(connected ? "Use another key" : "How to get your key"),
         SplitRow(
-          title: "Open Splitwise's page",
+          title: "1. Open Splitwise's page and sign in",
           subtitle: "secure.splitwise.com/apps",
           icon: Icons.open_in_new_rounded,
           onTap: () => openUrl("https://secure.splitwise.com/apps"),
         ),
-        if (!connected) SplitHeading("2. Paste it here"),
+        SplitText("2. Choose to register an application.\n\n"
+            "3. Fill in the form. Kishmish is fine as the name and the description. For the homepage, use https://www.splitwise.com. Leave the rest empty.\n\n"
+            "4. Accept the terms and tap \"Register and get API key\".\n\n"
+            "5. Copy the API key. If there is none yet, tap \"Create API key\" first. The consumer key and consumer secret on that page are something else.\n\n"
+            "6. Paste it here and tap Connect."),
         TextInput(
           labelText: "API key",
           controller: key,
