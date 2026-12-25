@@ -22,4 +22,7 @@ brand list and the training words. The settings and the threshold of 0.5 in the 
 were chosen on the first; keep the second for the final score. Both are made up in
 the style of bank messages, not taken from real ones.
 
+The model has no type for investments and cash, which only the built-in list
+recognises. Loans, insurance and investments used to count as "other" in both files.
+
 The other files the scripts leave here are git-ignored.
