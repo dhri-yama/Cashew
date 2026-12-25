@@ -224,9 +224,8 @@ class _BankMessagesPageState extends State<BankMessagesPage>
           for (PaymentApp app in paymentApps)
             SettingsContainerSwitch(
               key: ValueKey(app.package),
-              title: "Read payments from ${app.name}",
-              description:
-                  "From its notifications, for payments your bank doesn't write about, such as from a wallet",
+              title: app.name,
+              description: "Add payments from its notifications",
               initialValue: pickedApps.contains(app.package),
               onSwitched: (value) => setReadApp(app, value),
               icon: outlined
