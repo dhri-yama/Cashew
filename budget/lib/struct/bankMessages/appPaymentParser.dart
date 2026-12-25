@@ -40,9 +40,16 @@ final RegExp _payee = RegExp(
 
 ParsedBankMessage? parseAppPayment(BankMessage message) {
   String body = message.body.replaceAll("\r", "").trim();
+  bool isRefund = isCompletedRefund(body) &&
+      // The bank writes about refunds to an account or card
+      RegExp(r"\b(?:balance|wallet|gift card)\b", caseSensitive: false)
+          .hasMatch(body);
   RegExpMatch? paid = _paid.firstMatch(body);
-  if (paid == null || _notPaid.hasMatch(body)) return null;
-  if (_moneyIn.firstMatch(body) case RegExpMatch moneyIn
+  if (isRefund) {
+    // Goes on below, like a payment
+  } else if (paid == null || _notPaid.hasMatch(body))
+    return null;
+  else if (_moneyIn.firstMatch(body) case RegExpMatch moneyIn
       when moneyIn.start < paid.end) return null;
 
   double? amount;
@@ -55,7 +62,14 @@ ParsedBankMessage? parseAppPayment(BankMessage message) {
   }
   if (amount == null || amount <= 0) return null;
 
-  String? payee = _payee.firstMatch(body)?.group(1)?.trim();
+  String? payee = isRefund
+      ? RegExp(
+              r"\bfrom\s+(?!your\b)([A-Za-z][^\n,;(!.]{1,40}?)(?=\s*(?:$|[\n,;(!.]|\b(?:is|was|has|credited|to|for|on)\b))",
+              caseSensitive: false)
+          .firstMatch(body)
+          ?.group(1)
+          ?.trim()
+      : _payee.firstMatch(body)?.group(1)?.trim();
   if (payee != null &&
       RegExp(r"^(?:merchant|amazon pay(?: balance)?|wallet)$",
               caseSensitive: false)
@@ -65,7 +79,8 @@ ParsedBankMessage? parseAppPayment(BankMessage message) {
     payee = "Amazon";
   return ParsedBankMessage(
     amount: amount,
-    isIncome: false,
+    isIncome: isRefund,
+    isRefund: isRefund,
     payee: payee,
     reference: null,
     accountEnding: null,

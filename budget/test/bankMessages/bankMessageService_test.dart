@@ -190,6 +190,41 @@ void main() {
     expect(cash.transaction.name, "Cash Withdrawal");
   });
 
+  test("refunds get their own category", () async {
+    BankMessage credit(String text, int ref) => BankMessage(
+        sender: "VM-HDFCBK-S",
+        body: "$text. UPI Ref 4335123400$ref",
+        date: night);
+    await add(pay("SWIGGY", 240, night));
+    AddedBankTransaction refund = await add(
+        credit("Refund of Rs.240 credited to A/c XX1234 from SWIGGY", 11));
+    expect(refund.category.name, "Refund");
+    expect(refund.category.income, isTrue);
+    expect(refund.transaction.name, "Swiggy refund");
+    expect(refund.transaction.amount, 240);
+    // A shop that sends money, although the bank doesn't say "refund"
+    AddedBankTransaction credited =
+        await add(credit("Rs.900 credited to A/c XX1234 from MYNTRA", 12));
+    expect(credited.category.categoryPk, refund.category.categoryPk);
+    AddedBankTransaction friend =
+        await add(credit("Rs.900 credited to A/c XX1234 from RAHUL K", 13));
+    expect(friend.category.name, isNot("Refund"));
+  });
+
+  test("the refund category is added once", () async {
+    Future<int> count() async => (await database.getAllCategories())
+        .where((category) => category.name == "Refund")
+        .length;
+    await addRefundCategoryOnce();
+    await addRefundCategoryOnce();
+    expect(await count(), 1);
+    await (database.delete(database.categories)
+          ..where((t) => t.name.equals("Refund")))
+        .go();
+    await addRefundCategoryOnce();
+    expect(await count(), 0);
+  });
+
   test("payments that an older version didn't recognise are labelled",
       () async {
     AddedBankTransaction old = await add(pay("QXZ VBR", 700, night));

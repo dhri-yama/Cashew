@@ -73,6 +73,7 @@ class LabelledPayment {
 
 enum PredictionReason {
   payeeHistory,
+  refund,
   savedTitle,
   knownShop,
   shopName,

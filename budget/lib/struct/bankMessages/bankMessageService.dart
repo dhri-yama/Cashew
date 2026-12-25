@@ -80,6 +80,7 @@ Future<void> initBankMessages() async {
   });
   _listenForNotificationActions();
   await correctAccountCurrency();
+  await addRefundCategoryOnce();
   await labelUnlabelled();
   await scanMissedBankMessages();
 }
@@ -473,6 +474,32 @@ Future<void> labelUnlabelled() async {
   }
 }
 
+/// So that a refund can also be entered by hand. Not added again if the user
+/// deletes it, unless a refund arrives.
+Future<void> addRefundCategoryOnce() async {
+  const String key = "bankMessagesRefundCategoryAdded";
+  if (sharedPreferences.getBool(key) == true) return;
+  await _refundCategory(await database.getAllCategories());
+  await sharedPreferences.setBool(key, true);
+}
+
+Future<TransactionCategory> _refundCategory(
+        List<TransactionCategory> categories) async =>
+    categories
+        .where((category) =>
+            category.income && category.name.toLowerCase().contains("refund"))
+        .firstOrNull ??
+    await _createCategory("Refund", emoji: "↩️", income: true);
+
+/// Banks don't always say so, but shops only send money to give it back
+bool _isRefund(ParsedBankMessage parsed, KnownShop? shop) =>
+    parsed.isRefund ||
+    parsed.isIncome &&
+        shop?.name != null &&
+        shop!.type != ShopType.investments &&
+        shop.type != ShopType.bills &&
+        shop.type != ShopType.cash;
+
 Future<CategoryPrediction?> _predict(
   ParsedBankMessage parsed,
   String? payee,
@@ -486,6 +513,29 @@ Future<CategoryPrediction?> _predict(
       category.mainCategoryPk == null
           ? CategoryLabel(category.categoryPk)
           : CategoryLabel(category.mainCategoryPk!, category.categoryPk);
+
+  if (_isRefund(parsed, shop)) {
+    TransactionCategory category = await _refundCategory(categories);
+    categoriesByPk[category.categoryPk] = category;
+    String? from = shop?.name ?? _readablePayee(payee);
+    // The user may want refunds from this shop somewhere else
+    CategoryPrediction? chosen = payee == null
+        ? null
+        : predictFromPayee(
+            payee: payee,
+            amount: parsed.amount,
+            isIncome: true,
+            date: parsed.date,
+            history: history.where((past) => past.chosenByUser).toList(),
+          );
+    return chosen ??
+        CategoryPrediction(
+          label: labelFor(category),
+          reason: PredictionReason.refund,
+          confidence: 0.9,
+          title: from == null ? "Refund" : "$from refund",
+        );
+  }
 
   if (payee != null) {
     CategoryPrediction? fromPayee = predictFromPayee(
@@ -834,6 +884,10 @@ String _formatRupees(double value) =>
 String describeParsedBankMessage(ParsedBankMessage parsed) {
   if (parsed.isCashWithdrawal)
     return _formatRupees(parsed.amount) + " cash withdrawal";
+  if (parsed.isRefund)
+    return _formatRupees(parsed.amount) +
+        " refund" +
+        (parsed.payee == null ? "" : " from ${_readablePayee(parsed.payee)}");
   return "${_formatRupees(parsed.amount)} ${parsed.isIncome ? "from" : "to"} "
       "${_readablePayee(parsed.payee) ?? "an unnamed payee"}";
 }
@@ -859,6 +913,7 @@ String describeParsedBankMessage(ParsedBankMessage parsed) {
     label = "${transaction.name} ($label)";
   String reason = switch (prediction?.reason) {
     PredictionReason.payeeHistory => "Labelled like your earlier payments.",
+    PredictionReason.refund => "Looks like a refund.",
     PredictionReason.savedTitle => "Matches a title you use.",
     PredictionReason.knownShop => "Recognised the shop.",
     PredictionReason.shopName => "A guess from the shop's name.",

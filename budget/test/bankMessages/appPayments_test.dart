@@ -64,10 +64,22 @@ void main() {
     }
   });
 
+  test("refunds to the wallet", () {
+    for (var (body, payee) in [
+      ("Refund of ₹249 credited to your Amazon Pay balance", null),
+      ("Refund received\n₹249 from Zepto credited to your wallet", "Zepto"),
+    ]) {
+      ParsedBankMessage parsed = parseBankMessage(app(body, now))!;
+      expect((parsed.amount, parsed.payee), (249.0, payee), reason: body);
+      expect((parsed.isRefund, parsed.isIncome), (true, true), reason: body);
+    }
+  });
+
   test("not payments", () {
     for (String body in [
       "₹500 added to your Amazon Pay balance",
-      "Refund of ₹249 credited to your Amazon Pay balance",
+      "Refund of ₹249 credited to your bank account",
+      "Refund of ₹249 will be added to your Amazon Pay balance",
       "You received ₹249 from Rahul",
       "Rahul paid you ₹249",
       "Payment of ₹249 to Zepto failed",
