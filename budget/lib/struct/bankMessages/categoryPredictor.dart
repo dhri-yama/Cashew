@@ -78,6 +78,14 @@ double hoursApart(DateTime a, DateTime b) {
 double _amountRatio(double a, double b) =>
     a <= 0 || b <= 0 ? double.infinity : max(a, b) / min(a, b);
 
+/// How alike two payments are in time of day and amount, from 0.14 to 1
+double similarity(LabelledPayment past,
+    {required double amount, required DateTime date}) {
+  double time = exp(-pow(hoursApart(date, past.date) / 2, 2));
+  double size = exp(-pow(log(_amountRatio(amount, past.amount)) / 0.5, 2));
+  return (0.35 + 0.65 * time) * (0.4 + 0.6 * size);
+}
+
 /// What the user calls payments to this same payee. If one shop has several
 /// labels, the one used at this time of day and for this amount wins.
 CategoryPrediction? predictFromPayee({
@@ -97,12 +105,8 @@ CategoryPrediction? predictFromPayee({
 
     double days = max(0, date.difference(past.date).inHours / 24);
     double recency = pow(0.5, days / 90).toDouble();
-    double time = exp(-pow(hoursApart(date, past.date) / 2, 2));
-    double size =
-        exp(-pow(log(_amountRatio(amount, past.amount)) / 0.5, 2));
     weights[past] = recency *
-        (0.35 + 0.65 * time) *
-        (0.4 + 0.6 * size) *
+        similarity(past, amount: amount, date: date) *
         (past.chosenByUser ? _userWeight : _automaticWeight);
   }
   return _heaviest(weights, PredictionReason.payeeHistory);
@@ -130,8 +134,7 @@ CategoryPrediction? predictFromHabit({
         .putIfAbsent(past.label, () => {})
         .add("${day.year}-${day.month}-${day.day}");
   }
-  CategoryPrediction? prediction =
-      _heaviest(weights, PredictionReason.habit);
+  CategoryPrediction? prediction = _heaviest(weights, PredictionReason.habit);
   if (prediction == null || prediction.confidence < 0.7) return null;
   if (days[prediction.label]!.length < 4) return null;
   return prediction;
@@ -152,8 +155,7 @@ CategoryPrediction? _heaviest(
   Map<String, double> perTitle = {};
   weights.forEach((past, weight) {
     if (past.label == best.key && past.title.trim() != "")
-      perTitle[past.title.trim()] =
-          (perTitle[past.title.trim()] ?? 0) + weight;
+      perTitle[past.title.trim()] = (perTitle[past.title.trim()] ?? 0) + weight;
   });
   return CategoryPrediction(
     label: best.key,
@@ -163,4 +165,34 @@ CategoryPrediction? _heaviest(
         ? null
         : perTitle.entries.reduce((a, b) => b.value > a.value ? b : a).key,
   );
+}
+
+/// The index in [names] that the user meant, or null if none is close
+int? findTypedCategory(String typed, List<String> names) {
+  String wanted = payeeKey(typed);
+  if (wanted.isEmpty) return null;
+  List<String> keys = names.map(payeeKey).toList();
+  int index = keys.indexOf(wanted);
+  // "bill" for "Bills & Fees"
+  if (index == -1 && wanted.length >= 3)
+    index = keys.indexWhere((key) => key.startsWith(wanted));
+  if (index == -1 && wanted.length >= 5)
+    index = keys.indexWhere(
+        (key) => _editDistance(key, wanted) <= (wanted.length >= 8 ? 2 : 1));
+  return index == -1 ? null : index;
+}
+
+int _editDistance(String a, String b) {
+  List<int> previous = List.generate(b.length + 1, (i) => i);
+  for (int i = 1; i <= a.length; i++) {
+    List<int> current = [i];
+    for (int j = 1; j <= b.length; j++)
+      current.add([
+        previous[j] + 1,
+        current[j - 1] + 1,
+        previous[j - 1] + (a[i - 1] == b[j - 1] ? 0 : 1),
+      ].reduce(min));
+    previous = current;
+  }
+  return previous.last;
 }

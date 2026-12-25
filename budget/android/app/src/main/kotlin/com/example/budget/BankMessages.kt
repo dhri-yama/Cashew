@@ -85,39 +85,56 @@ class BankMessageReceiver : BroadcastReceiver() {
         messages: List<Map<String, Any?>>,
         pending: PendingResult
     ) {
-        val loader = FlutterInjector.instance().flutterLoader()
-        loader.startInitialization(context)
-        loader.ensureInitializationComplete(context, null)
-        val engine = FlutterEngine(context)
         val handler = Handler(Looper.getMainLooper())
-
-        var finished = false
-        val finish = Runnable {
-            if (!finished) {
-                finished = true
+        var engine: FlutterEngine? = null
+        var released = false
+        val release = Runnable {
+            if (!released) {
+                released = true
                 pending.finish()
-                engine.destroy()
             }
         }
-        // Android stops receivers that take too long. Anything left over is
+        val stop = Runnable {
+            engine?.destroy()
+            engine = null
+        }
+        // Android kills the app if a receiver takes over 10 seconds. This
+        // normally takes one or two. If it's slower, let go of the receiver and
+        // carry on. Should Android end the app before it's done, the message is
         // read from the inbox when the app is next opened.
-        handler.postDelayed(finish, 25_000)
+        handler.postDelayed(release, 7_000)
+        handler.postDelayed(stop, 60_000)
 
+        val loader = FlutterInjector.instance().flutterLoader()
+        loader.startInitialization(context)
+        loader.ensureInitializationCompleteAsync(context, null, handler) {
+            engine = FlutterEngine(context).also { start(it, messages) {
+                handler.removeCallbacks(stop)
+                handler.post(stop)
+                release.run()
+            } }
+        }
+    }
+
+    private fun start(
+        engine: FlutterEngine,
+        messages: List<Map<String, Any?>>,
+        onDone: () -> Unit
+    ) {
         MethodChannel(engine.dartExecutor.binaryMessenger, BankMessages.CHANNEL)
             .setMethodCallHandler { call: MethodCall, result: MethodChannel.Result ->
                 when (call.method) {
                     "takePending" -> result.success(messages)
                     "backgroundDone" -> {
                         result.success(null)
-                        handler.removeCallbacks(finish)
-                        handler.post(finish)
+                        onDone()
                     }
                     else -> result.notImplemented()
                 }
             }
         engine.dartExecutor.executeDartEntrypoint(
             DartExecutor.DartEntrypoint(
-                loader.findAppBundlePath(),
+                FlutterInjector.instance().flutterLoader().findAppBundlePath(),
                 "package:budget/struct/bankMessages/bankMessageService.dart",
                 "bankMessagesBackgroundMain"
             )

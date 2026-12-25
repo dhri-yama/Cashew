@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:isolate';
 import 'dart:ui';
 
 import 'package:budget/database/tables.dart';
@@ -29,6 +30,10 @@ const String _notePrefix = "Bank message: ";
 const String _seenKey = "bankMessagesSeen";
 const String _automaticKey = "bankMessagesAutomaticLabels";
 const String _lastScanKey = "bankMessagesLastScan";
+const String _notificationIcon = "notification_icon_android2";
+const String _appPortName = "bankMessagesApp";
+const String _categoryAction = "category:";
+const String _editAction = "edit";
 const String needsLabelCategoryName = "Needs label";
 
 class AddedBankTransaction {
@@ -60,14 +65,16 @@ Future<void> initBankMessages() async {
     if (call.method == "onMessages" && bankMessagesEnabled)
       await addFromBankMessages(_decodeMessages(call.arguments));
   });
+  _listenForNotificationActions();
   await scanMissedBankMessages();
 }
 
+Future<bool> requestBankMessagesPermission() async =>
+    await _channel.invokeMethod<bool>("requestPermission") ?? false;
+
 /// Returns whether messages can be read
 Future<bool> enableBankMessages() async {
-  bool granted =
-      await _channel.invokeMethod<bool>("requestPermission") ?? false;
-  if (!granted) return false;
+  if (!await requestBankMessagesPermission()) return false;
   await _channel.invokeMethod("setEnabled", true);
   await sharedPreferences.setInt(
       _lastScanKey, DateTime.now().millisecondsSinceEpoch);
@@ -97,10 +104,25 @@ Future<void> scanMissedBankMessages() async {
 
 /// Returns the number of transactions that were added
 Future<int> scanBankMessages(DateTime since, {bool notify = true}) async {
-  dynamic messages = await _channel.invokeMethod(
-      "readInbox", {"since": since.millisecondsSinceEpoch});
+  dynamic messages = await _channel
+      .invokeMethod("readInbox", {"since": since.millisecondsSinceEpoch});
   return (await addFromBankMessages(_decodeMessages(messages), notify: notify))
       .length;
+}
+
+/// How recent messages would be read, newest first, without adding anything.
+/// Messages that mention an amount but were skipped have no result.
+Future<List<(BankMessage, ParsedBankMessage?)>> previewBankMessages(
+    DateTime since) async {
+  dynamic messages = await _channel
+      .invokeMethod("readInbox", {"since": since.millisecondsSinceEpoch});
+  return [
+    for (BankMessage message in _decodeMessages(messages).reversed)
+      if (parseBankMessage(message) case ParsedBankMessage parsed)
+        (message, parsed)
+      else if (isKnownBank(message.sender) && mentionsAmount(message.body))
+        (message, null)
+  ];
 }
 
 List<BankMessage> _decodeMessages(dynamic messages) => [
@@ -120,16 +142,33 @@ Future<void> bankMessagesBackgroundMain() async {
   DartPluginRegistrant.ensureInitialized();
   try {
     dynamic messages = await _channel.invokeMethod("takePending");
-    sharedPreferences = await SharedPreferences.getInstance();
-    appStateSettings = await getUserSettings();
-    database = await constructDb("db");
-    await addFromBankMessages(_decodeMessages(messages));
-    await database.close();
+    await _withoutApp(() async {
+      // Keeps the notification buttons working after an app update
+      await flutterLocalNotificationsPlugin.initialize(
+        InitializationSettings(
+            android: AndroidInitializationSettings(_notificationIcon)),
+        onDidReceiveBackgroundNotificationResponse: onBackgroundNotification,
+      );
+      await addFromBankMessages(_decodeMessages(messages));
+    });
   } catch (e) {
     // The message is still in the inbox, it's added when the app is next opened
     print("Error adding from bank message: " + e.toString());
   } finally {
     await _channel.invokeMethod("backgroundDone");
+  }
+}
+
+/// Loads what is needed to change transactions while the app isn't running
+Future<void> _withoutApp(Future<void> Function() action) async {
+  sharedPreferences = await SharedPreferences.getInstance();
+  await sharedPreferences.reload();
+  appStateSettings = await getUserSettings();
+  database = await constructDb("db");
+  try {
+    await action();
+  } finally {
+    await database.close();
   }
 }
 
@@ -183,8 +222,10 @@ Future<AddedBankTransaction?> _addFromBankMessage(BankMessage message) async {
   TransactionCategory category = categoriesByPk[prediction?.label.categoryPk] ??
       await _fallbackCategory(categories, isIncome: parsed.isIncome);
 
-  String title =
-      prediction?.title ?? shop?.name ?? _readablePayee(payee) ?? "Bank payment";
+  String title = prediction?.title ??
+      shop?.name ??
+      _readablePayee(payee) ??
+      "Bank payment";
   int? rowId = await database.createOrUpdateTransaction(
     insert: true,
     Transaction(
@@ -212,8 +253,7 @@ Future<AddedBankTransaction?> _addFromBankMessage(BankMessage message) async {
   return AddedBankTransaction(
     transaction: transaction,
     payee: payee,
-    category:
-        categoriesByPk[prediction?.label.subCategoryPk] ?? category,
+    category: categoriesByPk[prediction?.label.subCategoryPk] ?? category,
     prediction: prediction,
   );
 }
@@ -315,7 +355,9 @@ Future<List<LabelledPayment>> _loadHistory(
 }
 
 String? _payeeFromNote(String note) {
-  String payee = note.split("\n").first.substring(_notePrefix.length).trim();
+  String payee = note.split("\n").first;
+  if (!payee.startsWith(_notePrefix)) return null;
+  payee = payee.substring(_notePrefix.length).trim();
   return payee == "unknown payee" ? null : payee;
 }
 
@@ -414,11 +456,19 @@ Future<void> _rememberAutomaticLabel(Transaction transaction) async {
 
 // ---- Notification ----
 
+String _formatRupees(double value) =>
+    "₹" + value.toStringAsFixed(value == value.roundToDouble() ? 0 : 2);
+
+String describeParsedBankMessage(ParsedBankMessage parsed) {
+  if (parsed.isCashWithdrawal)
+    return _formatRupees(parsed.amount) + " cash withdrawal";
+  return "${_formatRupees(parsed.amount)} ${parsed.isIncome ? "from" : "to"} "
+      "${_readablePayee(parsed.payee) ?? "an unnamed payee"}";
+}
+
 ({String title, String body}) describeAdded(AddedBankTransaction added) {
   Transaction transaction = added.transaction;
-  double value = transaction.amount.abs();
-  String amount =
-      "₹" + value.toStringAsFixed(value == value.roundToDouble() ? 0 : 2);
+  String amount = _formatRupees(transaction.amount.abs());
   String payee = _readablePayee(added.payee) ?? "an unnamed payee";
   String direction = transaction.income ? "from" : "to";
   CategoryPrediction? prediction = added.prediction;
@@ -426,7 +476,7 @@ Future<void> _rememberAutomaticLabel(Transaction transaction) async {
   if (prediction == null && !transaction.income)
     return (
       title: "What was $amount for?",
-      body: "Paid to $payee. Tap to pick a category, and Cashew will use it "
+      body: "Paid to $payee. Pick a category below, and Cashew will use it "
           "next time.",
     );
 
@@ -444,18 +494,22 @@ Future<void> _rememberAutomaticLabel(Transaction transaction) async {
   };
   return (
     title: "$amount added as $label",
-    body: ["$amount $direction $payee.", reason, "Tap to change."]
+    body: ["$amount $direction $payee.", reason]
         .where((part) => part != "")
         .join(" "),
   );
 }
 
-Future<void> _notify(AddedBankTransaction added) async {
-  ({String title, String body}) text = describeAdded(added);
+Future<void> _notify(AddedBankTransaction added) =>
+    _showNotification(added.transaction, describeAdded(added), alert: true);
+
+Future<void> _showNotification(
+    Transaction transaction, ({String title, String body}) text,
+    {required bool alert}) async {
   try {
     await flutterLocalNotificationsPlugin.show(
       // Kept clear of the ids that reminders and upcoming transactions use
-      100000 + added.transaction.transactionPk.hashCode % 1000000000,
+      100000 + transaction.transactionPk.hashCode % 1000000000,
       text.title,
       text.body,
       NotificationDetails(
@@ -464,14 +518,209 @@ Future<void> _notify(AddedBankTransaction added) async {
           "Transactions from bank messages",
           importance: Importance.high,
           priority: Priority.high,
-          icon: "notification_icon_android2",
+          icon: _notificationIcon,
           styleInformation: BigTextStyleInformation(text.body),
+          onlyAlertOnce: !alert,
+          actions: [
+            // Android shows at most three
+            for (TransactionCategory category
+                in await suggestCategories(transaction, limit: 2))
+              AndroidNotificationAction(
+                _categoryAction + category.categoryPk,
+                category.name,
+                cancelNotification: false,
+              ),
+            AndroidNotificationAction(
+              _editAction,
+              "Edit",
+              cancelNotification: false,
+              inputs: [
+                AndroidNotificationActionInput(label: "Type a category")
+              ],
+            ),
+          ],
         ),
       ),
-      payload:
-          "openTransaction?transactionPk=" + added.transaction.transactionPk,
+      payload: "openTransaction?transactionPk=" + transaction.transactionPk,
     );
   } catch (e) {
     print("Could not notify: " + e.toString());
   }
+}
+
+/// Other categories this transaction could have: first the ones used for
+/// similar amounts at similar times, then the ones used most.
+Future<List<TransactionCategory>> suggestCategories(Transaction transaction,
+    {required int limit}) async {
+  List<TransactionCategory> categories =
+      await database.getAllCategories(includeSubCategories: true);
+  Map<String, TransactionCategory> categoriesByPk = {
+    for (TransactionCategory category in categories)
+      category.categoryPk: category
+  };
+  Map<String, double> scores = {};
+  for (LabelledPayment past in await _loadHistory(categoriesByPk)) {
+    if (past.isIncome != transaction.income) continue;
+    String pk = past.label.subCategoryPk ?? past.label.categoryPk;
+    scores[pk] = (scores[pk] ?? 0) +
+        similarity(past,
+            amount: transaction.amount.abs(), date: transaction.dateCreated);
+  }
+  List<TransactionCategory> options = categories
+      .where((category) =>
+          category.income == transaction.income &&
+          category.categoryPk != "0" &&
+          category.name != needsLabelCategoryName &&
+          category.categoryPk !=
+              (transaction.subCategoryFk ?? transaction.categoryFk) &&
+          (category.mainCategoryPk == null ||
+              scores.containsKey(category.categoryPk)))
+      .toList();
+  Map<String, int> position = {
+    for (var (index, category) in options.indexed) category.categoryPk: index
+  };
+  options.sort((a, b) {
+    int byScore =
+        (scores[b.categoryPk] ?? 0).compareTo(scores[a.categoryPk] ?? 0);
+    return byScore != 0
+        ? byScore
+        : position[a.categoryPk]!.compareTo(position[b.categoryPk]!);
+  });
+  return options.take(limit).toList();
+}
+
+// ---- Changing the label from the notification ----
+
+/// Notification buttons always arrive in a separate isolate, even while the app
+/// is open. If it is, the app makes the change so that its screens update.
+@pragma("vm:entry-point")
+Future<void> onBackgroundNotification(NotificationResponse response) async {
+  String? transactionPk =
+      Uri.tryParse(response.payload ?? "")?.queryParameters["transactionPk"];
+  String? action = response.actionId;
+  if (transactionPk == null || action == null) return;
+  WidgetsFlutterBinding.ensureInitialized();
+  DartPluginRegistrant.ensureInitialized();
+
+  SendPort? app = IsolateNameServer.lookupPortByName(_appPortName);
+  if (app != null) {
+    ReceivePort reply = ReceivePort();
+    app.send([transactionPk, action, response.input, reply.sendPort]);
+    // The name stays registered after the app is closed, then nobody replies
+    bool received = await reply.first
+        .then((_) => true)
+        .timeout(Duration(seconds: 2), onTimeout: () => false);
+    reply.close();
+    if (received) return;
+  }
+  try {
+    await _withoutApp(
+        () => handleNotificationAction(transactionPk, action, response.input));
+  } catch (e) {
+    print("Could not change label: " + e.toString());
+  }
+}
+
+ReceivePort? _actionPort;
+void _listenForNotificationActions() {
+  _actionPort?.close();
+  _actionPort = ReceivePort()
+    ..listen((message) {
+      var [transactionPk, action, input, reply] = message as List;
+      (reply as SendPort).send(true);
+      handleNotificationAction(transactionPk, action, input);
+    });
+  IsolateNameServer.removePortNameMapping(_appPortName);
+  IsolateNameServer.registerPortWithName(_actionPort!.sendPort, _appPortName);
+}
+
+Future<void> handleNotificationAction(
+    String transactionPk, String action, String? input) async {
+  Transaction transaction;
+  try {
+    transaction = await database.getTransactionFromPk(transactionPk);
+  } catch (e) {
+    return; // Deleted in the meantime
+  }
+
+  TransactionCategory? category;
+  bool isNew = false;
+  if (action.startsWith(_categoryAction)) {
+    category = await database
+        .getCategoryInstanceOrNull(action.substring(_categoryAction.length));
+  } else if (action == _editAction && (input ?? "").trim() != "") {
+    (category, isNew) =
+        await _findOrCreateCategory(input!.trim(), income: transaction.income);
+  }
+  if (category == null) {
+    // Shown again, otherwise Android keeps the text field in a loading state
+    await _showNotification(transaction,
+        (title: "Nothing changed", body: "Tap Edit to type a category."),
+        alert: false);
+    return;
+  }
+
+  Transaction changed = await relabelTransaction(transaction, category);
+  await _showNotification(
+    changed,
+    (
+      title: "${_formatRupees(changed.amount.abs())} is now ${category.name}",
+      body: [
+        if (isNew) "Created the category ${category.name}.",
+        "Cashew will use it for the next payment to "
+            "${_readablePayee(_payeeFromNote(changed.note)) ?? "this payee"}.",
+      ].join(" "),
+    ),
+    alert: false,
+  );
+}
+
+Future<Transaction> relabelTransaction(
+    Transaction transaction, TransactionCategory category) async {
+  await database.createOrUpdateTransaction(transaction.copyWith(
+    // A UPI ID says nothing, so use the label as the title too
+    name: transaction.name.contains("@") ? category.name : transaction.name,
+    categoryFk: category.mainCategoryPk ?? category.categoryPk,
+    subCategoryFk:
+        Value(category.mainCategoryPk == null ? null : category.categoryPk),
+  ));
+  return await database.getTransactionFromPk(transaction.transactionPk);
+}
+
+/// The category the user typed, allowing for small typing mistakes. Creates it
+/// if there is none like it.
+Future<(TransactionCategory, bool isNew)> _findOrCreateCategory(String typed,
+    {required bool income}) async {
+  List<TransactionCategory> categories =
+      (await database.getAllCategories(includeSubCategories: true))
+          .where((category) =>
+              category.income == income &&
+              category.categoryPk != "0" &&
+              category.name != needsLabelCategoryName)
+          .toList();
+  int? index = findTypedCategory(
+      typed, categories.map((category) => category.name).toList());
+  if (index != null) return (categories[index], false);
+
+  String name = typed.length > 50 ? typed.substring(0, 50) : typed;
+  name = name[0].toUpperCase() + name.substring(1);
+  int rowId = await database.createOrUpdateCategory(
+    insert: true,
+    TransactionCategory(
+      categoryPk: "-1",
+      name: name,
+      colour: "0xFF78909C",
+      emojiIconName: "🏷️",
+      dateCreated: DateTime.now(),
+      dateTimeModified: null,
+      order: await database.getAmountOfCategories(),
+      income: income,
+    ),
+  );
+  return (
+    await (database.select(database.categories)
+          ..where((category) => category.rowId.equals(rowId)))
+        .getSingle(),
+    true
+  );
 }

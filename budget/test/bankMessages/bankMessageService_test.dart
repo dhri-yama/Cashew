@@ -24,8 +24,8 @@ Future<AddedBankTransaction> add(BankMessage message) async =>
 /// What the user does when changing the category (and title) in the app
 Future<void> relabel(AddedBankTransaction added, String category,
         {String? title}) async =>
-    await database.createOrUpdateTransaction(added.transaction.copyWith(
-        categoryFk: category, name: title ?? added.transaction.name));
+    await database.createOrUpdateTransaction(added.transaction
+        .copyWith(categoryFk: category, name: title ?? added.transaction.name));
 
 void main() {
   setUp(() async {
@@ -64,14 +64,13 @@ void main() {
     expect(describeAdded(swiggy).title, "₹240 added as Dining");
     expect((await add(pay("SWIGGY INSTAMART", 90, night))).category.name,
         "Groceries");
-    expect((await add(pay("zeptonow@ybl", 90, night))).category.name,
-        "Groceries");
+    expect(
+        (await add(pay("zeptonow@ybl", 90, night))).category.name, "Groceries");
     expect((await add(pay("STEAM GAMES", 90, night))).prediction, isNull);
   });
 
   test("a payee is remembered after one label", () async {
-    AddedBankTransaction first =
-        await add(pay("paytmqr2810@paytm", 20, night));
+    AddedBankTransaction first = await add(pay("paytmqr2810@paytm", 20, night));
     expect(first.category.name, needsLabelCategoryName);
     expect(describeAdded(first).title, "What was ₹20 for?");
     await relabel(first, "3", title: "Night tea");
@@ -135,8 +134,7 @@ void main() {
 
   test("the same message is only added once", () async {
     BankMessage message = pay("SWIGGY", 240, night);
-    expect(
-        await addFromBankMessages([message, message], notify: false),
+    expect(await addFromBankMessages([message, message], notify: false),
         hasLength(1));
     AddedBankTransaction other = await add(pay("ZOMATO", 10, night));
     // Not even after it was deleted
@@ -167,5 +165,59 @@ void main() {
     expect(salary.transaction.income, true);
     expect(salary.transaction.amount, 500);
     expect(salary.category.name, "Income");
+  });
+
+  test("the label can be changed from the notification", () async {
+    Future<Transaction> latest(AddedBankTransaction added) =>
+        database.getTransactionFromPk(added.transaction.transactionPk);
+    AddedBankTransaction added = await add(pay("qr99@ybl", 20, night));
+    String pk = added.transaction.transactionPk;
+
+    // A button
+    await handleNotificationAction(pk, "category:2", null);
+    expect((await latest(added)).categoryFk, "2");
+    expect((await latest(added)).name, "Groceries");
+
+    // Typed, with a typing mistake
+    await handleNotificationAction(pk, "edit", " dinning");
+    expect((await latest(added)).categoryFk, "1");
+
+    // A category that doesn't exist yet
+    await handleNotificationAction(pk, "edit", "night snacks");
+    AddedBankTransaction next =
+        await add(pay("qr99@ybl", 20, night.add(Duration(days: 1))));
+    expect(next.category.name, "Night snacks");
+
+    // Nothing typed, or already deleted
+    await handleNotificationAction(pk, "edit", "");
+    expect((await latest(added)).categoryFk, next.category.categoryPk);
+    await database.deleteTransaction(pk);
+    await handleNotificationAction(pk, "edit", "tea");
+  });
+
+  test("buttons offer what is usual for the time and amount", () async {
+    for (int day = 0; day < 3; day++) {
+      await relabel(
+          await add(pay("a$day@ybl", 20, night.add(Duration(days: day)))), "3");
+      await relabel(
+          await add(pay("b$day@ybl", 900,
+              night.add(Duration(days: day)).copyWith(hour: 11))),
+          "2");
+    }
+    AddedBankTransaction added =
+        await add(pay("ZOMATO", 22, night.add(Duration(days: 4))));
+    expect(
+        (await suggestCategories(added.transaction, limit: 2))
+            .map((category) => category.name),
+        ["Tea", "Groceries"]);
+  });
+
+  test("typed categories", () {
+    List<String> names = ["Dining", "Bills & Fees", "Tea", "Transit"];
+    expect(findTypedCategory("TEA", names), 2);
+    expect(findTypedCategory("bill", names), 1);
+    expect(findTypedCategory("transt", names), 3);
+    expect(findTypedCategory("team", names), isNull);
+    expect(findTypedCategory("gym", names), isNull);
   });
 }

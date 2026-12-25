@@ -1,6 +1,10 @@
 import 'package:app_settings/app_settings.dart';
 import 'package:budget/struct/bankMessages/bankMessageService.dart';
+import 'package:budget/struct/bankMessages/bankMessageParser.dart';
 import 'package:budget/struct/settings.dart';
+import 'package:budget/functions.dart';
+import 'package:budget/colors.dart';
+import 'package:budget/widgets/tappable.dart';
 import 'package:budget/widgets/framework/pageFramework.dart';
 import 'package:budget/widgets/globalSnackbar.dart';
 import 'package:budget/widgets/navigationFramework.dart';
@@ -9,6 +13,7 @@ import 'package:budget/widgets/openSnackbar.dart';
 import 'package:budget/widgets/settingsContainers.dart';
 import 'package:budget/widgets/textWidgets.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 class BankMessagesPage extends StatefulWidget {
   const BankMessagesPage({super.key});
@@ -36,6 +41,13 @@ class _BankMessagesPageState extends State<BankMessagesPage> {
     await disableBankMessages();
     if (mounted) setState(() => enabled = false);
     return true;
+  }
+
+  Future<void> openPreview() async {
+    bool granted = await requestBankMessagesPermission();
+    if (!mounted) return;
+    setState(() => permissionDenied = !granted);
+    if (granted) pushRoute(context, BankMessagesPreviewPage());
   }
 
   Future<void> scanLastMonth() async {
@@ -95,6 +107,12 @@ class _BankMessagesPageState extends State<BankMessagesPage> {
             icon: outlined ? Icons.lock_outlined : Icons.lock_rounded,
             onTap: () => AppSettings.openAppSettings(),
           ),
+        SettingsContainer(
+          title: "Check how messages are read",
+          description: "See the last 30 days without adding anything",
+          icon: outlined ? Icons.fact_check_outlined : Icons.fact_check_rounded,
+          onTap: openPreview,
+        ),
         if (enabled)
           SettingsContainer(
             title: "Add the last 30 days",
@@ -104,6 +122,103 @@ class _BankMessagesPageState extends State<BankMessagesPage> {
             onTap: scanLastMonth,
           ),
       ],
+    );
+  }
+}
+
+class BankMessagesPreviewPage extends StatefulWidget {
+  const BankMessagesPreviewPage({super.key});
+
+  @override
+  State<BankMessagesPreviewPage> createState() =>
+      _BankMessagesPreviewPageState();
+}
+
+class _BankMessagesPreviewPageState extends State<BankMessagesPreviewPage> {
+  late final Future<List<(BankMessage, ParsedBankMessage?)>> messages =
+      previewBankMessages(DateTime.now().subtract(Duration(days: 30)));
+
+  @override
+  Widget build(BuildContext context) {
+    return FutureBuilder<List<(BankMessage, ParsedBankMessage?)>>(
+      future: messages,
+      builder: (context, snapshot) => PageFramework(
+        dragDownToDismiss: true,
+        title: "Check Messages",
+        listWidgets: [
+          Padding(
+            padding: const EdgeInsetsDirectional.only(
+                bottom: 10, start: 20, end: 20),
+            child: TextFont(
+              text: snapshot.hasError
+                  ? "Could not read messages: ${snapshot.error}"
+                  : snapshot.data?.isEmpty == true
+                      ? "No bank messages in the last 30 days."
+                      : "Skipped messages are normal for one-time passwords, bills and offers. If a payment was skipped or read wrongly, tap it to copy the message.",
+              fontSize: 14,
+              maxLines: 10,
+            ),
+          ),
+          for (var (message, parsed)
+              in snapshot.data ?? <(BankMessage, ParsedBankMessage?)>[])
+            BankMessagePreviewEntry(message: message, parsed: parsed),
+        ],
+      ),
+    );
+  }
+}
+
+class BankMessagePreviewEntry extends StatelessWidget {
+  const BankMessagePreviewEntry(
+      {required this.message, required this.parsed, super.key});
+  final BankMessage message;
+  final ParsedBankMessage? parsed;
+
+  @override
+  Widget build(BuildContext context) {
+    ParsedBankMessage? parsed = this.parsed;
+    return Padding(
+      padding: const EdgeInsetsDirectional.only(start: 15, end: 15, bottom: 8),
+      child: Tappable(
+        borderRadius: 15,
+        color: getColor(context, "lightDarkAccentHeavyLight"),
+        onTap: () {
+          Clipboard.setData(ClipboardData(text: message.body));
+          openSnackbar(SnackbarMessage(
+            title: "Copied message",
+            icon: Icons.copy_rounded,
+          ));
+        },
+        child: Padding(
+          padding: const EdgeInsetsDirectional.symmetric(
+              horizontal: 15, vertical: 12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              TextFont(
+                text: parsed == null
+                    ? "Skipped"
+                    : describeParsedBankMessage(parsed),
+                fontSize: 17,
+                fontWeight: FontWeight.bold,
+                maxLines: 3,
+                textColor: parsed == null
+                    ? getColor(context, "textLight")
+                    : getColor(context,
+                        parsed.isIncome ? "incomeAmount" : "expenseAmount"),
+              ),
+              SizedBox(height: 2),
+              TextFont(
+                text: message.sender + ", " + getWordedDateShort(message.date),
+                fontSize: 13,
+                textColor: getColor(context, "textLight"),
+              ),
+              SizedBox(height: 6),
+              TextFont(text: message.body, fontSize: 13, maxLines: 8),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }

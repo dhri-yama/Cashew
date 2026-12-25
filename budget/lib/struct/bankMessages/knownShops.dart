@@ -106,7 +106,14 @@ const Map<ShopType, List<String>> _categoryWords = {
   ShopType.dining: ["dining", "food", "eating", "restaurant"],
   ShopType.groceries: ["grocer", "kirana", "food"],
   ShopType.shopping: ["shopping"],
-  ShopType.transit: ["transit", "transport", "commute", "fuel", "cab", "travel"],
+  ShopType.transit: [
+    "transit",
+    "transport",
+    "commute",
+    "fuel",
+    "cab",
+    "travel"
+  ],
   ShopType.travel: ["travel", "trip", "holiday"],
   ShopType.entertainment: ["entertainment", "subscription", "movie"],
   ShopType.bills: ["bill", "utilit", "recharge"],

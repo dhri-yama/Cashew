@@ -2,6 +2,7 @@ import 'package:budget/database/tables.dart';
 import 'package:budget/functions.dart';
 import 'package:budget/pages/addTransactionPage.dart';
 import 'package:budget/pages/upcomingOverdueTransactionsPage.dart';
+import 'package:budget/struct/bankMessages/bankMessageService.dart';
 import 'package:budget/struct/databaseGlobal.dart';
 import 'package:budget/struct/notificationsGlobal.dart';
 import 'package:budget/struct/settings.dart';
@@ -30,7 +31,7 @@ Future<String?> initializeNotifications() async {
     );
     await flutterLocalNotificationsPlugin.initialize(
       initializationSettings,
-      onDidReceiveBackgroundNotificationResponse: onSelectNotification,
+      onDidReceiveBackgroundNotificationResponse: onBackgroundNotification,
       onDidReceiveNotificationResponse: onSelectNotification,
     );
   }

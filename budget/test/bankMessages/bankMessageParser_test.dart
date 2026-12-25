@@ -116,12 +116,145 @@ void main() {
     ]) expect(parse(body), isNull, reason: body);
   });
 
-  test("only banks are trusted", () {
+  test("more banks", () {
+    const String ref = "433512345678";
+    for (var (body, payee, reference) in [
+      (
+        "A/c X1234 debited INR 240.00 Dt 24-12-26 23:10:11 to VARISH K thru UPI:$ref.Bal INR 165.00 Not u?Fwd this SMS to 9264092640 to block UPI.-PNB",
+        "VARISH K",
+        ref
+      ),
+      (
+        "Rs.240.00 paid thru A/C XX1234 on 24-12-26 23:10:11 to SWIGGY, UPI Ref $ref. If not done, SMS BLOCKUPI to 9901771222.-Canara Bank",
+        "SWIGGY",
+        ref
+      ),
+      (
+        "A/c *1234 Debited for Rs:240.00 on 24-12-2026 23:10:11 by Mob Bk ref no $ref Avl Bal Rs:1000.00.If not you, Call 1800222243 -Union Bank of India",
+        null,
+        ref
+      ),
+      (
+        "A/c *1234 debited Rs. 240.00 on 24-12-26 to SWIGGY. UPI:$ref. Not you? SMS BLOCK to 9289592895 -Indian Bank",
+        "SWIGGY",
+        ref
+      ),
+      (
+        "Rs.240.00 debited A/cXX1234 and credited to swiggy@icici via UPI Ref No $ref on 24Dec26. Call 18001031906, if not done by you. -BOI",
+        "swiggy@icici",
+        ref
+      ),
+      (
+        "Your a/c no. XXXXX1234 is debited for Rs.240.00 on 2026-12-24 and credited to a/c no. XXXXX9999 (UPI Ref no $ref).-IOB",
+        null,
+        ref
+      ),
+      (
+        "Debited INR 240.00 from A/c X1234 on 24-DEC-2026 UPI/DR/$ref/SWIGGY/YESB. Bal INR 1,000.00 - AU Bank",
+        "SWIGGY",
+        ref
+      ),
+      (
+        "Your A/C XXXXXXX1234 is debited by INR 240.00 on 24/12/26 23:10. New Bal :INR 1000.00. Team IDFC FIRST Bank",
+        null,
+        null
+      ),
+      (
+        "INR 240.00 spent on your IDFC FIRST Bank Credit Card ending XX1234 at SWIGGY on 24 DEC 2026 at 11:10 PM Avbl Limit: INR 1000",
+        "SWIGGY",
+        null
+      ),
+      (
+        "INR 240.00 spent on YES BANK Card X1234 @UPI_SWIGGY 24-12-2026 11:10:10 pm. Avl Lmt INR 1,000.00.",
+        "SWIGGY",
+        null
+      ),
+      (
+        "Spent INR 240\nAxis Bank Card no. XX1234\n24-12-26 23:10:11 IST\nSWIGGY\nAvl Limit: INR 1000\nNot you? SMS BLOCK 1234 to 919951860002",
+        "SWIGGY",
+        null
+      ),
+      (
+        "INR240.00 spent at SWIGGY on RBL Bank credit card (1234) on 24-12-2026. Avl limit INR 1000",
+        "SWIGGY",
+        null
+      ),
+      (
+        "Alert: You've spent INR 240.00 on your AMEX card ** 1234 at SWIGGY on 24 December 2026 at 11:10 PM IST.",
+        "SWIGGY",
+        null
+      ),
+      (
+        "You've spent Rs. 240.00 on SWIGGY from your Federal OneCard ending in XX1234.",
+        "SWIGGY",
+        null
+      ),
+      (
+        "Rs.240 spent via Kotak Debit Card XX1234 at SWIGGY on 24/12/2026. Avl bal Rs.1000",
+        "SWIGGY",
+        null
+      ),
+      (
+        "Dear Customer, transaction number 5521 for Rs.240.00 by SBI Debit Card X1234 done at SWIGGY on 24Dec26 at 23:10:11.",
+        "SWIGGY",
+        null
+      ),
+      (
+        "UPI Mandate: Sent Rs.240.00 from HDFC Bank A/c 1234 To Netflix 24/12/26 Ref $ref Not You? Call 1800",
+        "Netflix",
+        ref
+      ),
+    ]) expectParsed(body, amount: 240, payee: payee, reference: reference);
+
+    ParsedBankMessage? federal = parse(
+        "Rs 240.00 debited via UPI on 24-12-2026 23:10:11 to VPA swiggy@icici.Ref No $ref.Small txns?Use UPI Lite!-Federal Bank");
+    expect(federal!.payee, "swiggy@icici");
+    expect(federal.reference, ref);
+
+    for (var (body, payee, reference) in [
+      (
+        "A/c X1234 credited for INR 593.00 on 24-12-26 19:01:10 by ABHISHEK P thru UPI.AvlBal INR 856.50.-PNB",
+        "ABHISHEK P",
+        null
+      ),
+      (
+        "Credit Alert!\nRs.593.00 credited to HDFC Bank A/c XX1234 on 24-12-26 from VPA rahul@oksbi (UPI $ref)",
+        "rahul@oksbi",
+        ref
+      ),
+      (
+        "Dear Customer, Acct XX1234 is credited with Rs 593.00 on 24-Dec-26 from ASHISH M. UPI:$ref-ICICI Bank.",
+        "ASHISH M",
+        ref
+      ),
+      (
+        "Update! INR 593.00 deposited in HDFC Bank A/c XX1234 on 24-DEC-26 for NEFT Cr-HDFC0000001-ACME LTD.Avl bal INR 9,000.00.",
+        null,
+        null
+      ),
+    ])
+      expectParsed(body,
+          amount: 593, payee: payee, reference: reference, income: true);
+  });
+
+  test("only trusted senders", () {
     String body =
         "Sent Rs.240.00 From HDFC Bank A/C *1234 To SWIGGY On 24/12/26 Ref 433512345678";
-    for (String sender in ["AD-ICICIT-S", "JD-SBIUPI-S", "AXISBK", "BP-KOTAKB"])
+    // Any network and region prefix, with or without the type at the end
+    for (String sender in ["AD-ICICIT-S", "JD-SBIUPI-T", "AXISBK", "BP-KOTAKB"])
       expect(parse(body, sender: sender), isNotNull, reason: sender);
-    for (String sender in ["+919876543210", "VM-SWIGGY-S", "VM-HDFCBK-P"])
+    for (String sender in ["+919876543210", "57575701", "VM-HDFCBK-P"])
       expect(parse(body, sender: sender), isNull, reason: sender);
+
+    // A small bank that isn't listed
+    expect(
+        parse("Your A/c XX1234 is debited by Rs.240.00 on 24/12/26 Ref 4335123",
+            sender: "VK-NGSBLT-S"),
+        isNotNull);
+    // A shop
+    for (String text in [
+      "Payment of Rs.240 received for your Swiggy order 433512345678. Ref 433512345678",
+      "Rs.299 paid for your Airtel account 9876543210. Txn ID 433512345678",
+    ]) expect(parse(text, sender: "VM-SWIGGY-S"), isNull, reason: text);
   });
 }
