@@ -128,6 +128,29 @@ Future<void> disableBankMessages() async {
   await updateSettings("bankMessages", false, updateGlobalState: false);
 }
 
+/// For removing all data. What is kept outside the database and the settings has
+/// to go too, and Android must not hand over any more messages.
+Future<void> stopAndForgetBankMessages() async {
+  if (getPlatform(ignoreEmulation: true) == PlatformOS.isAndroid) {
+    await disableBankMessages();
+    await disablePaymentPlaces();
+    await setReadNotifications(false);
+  }
+  // Whatever is being added right now finishes first
+  await _queue;
+  try {
+    await forgetPlaces();
+  } catch (e) {
+    print("Could not remove places: " + e.toString());
+  }
+  try {
+    // They could otherwise still change labels from the notification
+    await flutterLocalNotificationsPlugin.cancelAll();
+  } catch (e) {
+    print("Could not remove notifications: " + e.toString());
+  }
+}
+
 /// "always", "whileOpen" or "none". Only "always" works while the app is closed.
 Future<String> getLocationAccess() async =>
     await _channel.invokeMethod<String>("locationAccess") ?? "none";
