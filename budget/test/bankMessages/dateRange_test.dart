@@ -74,6 +74,19 @@ void main() {
     expect((await find()).single.status, FoundPaymentStatus.added);
   });
 
+  test("a message without a reference is recognised after a restore", () async {
+    inbox.add({
+      "sender": "VM-HDFCBK-S",
+      "body": "Sent Rs.75.00 From HDFC Bank A/C *1234 To shop@ybl On 05/11/26",
+      "date": DateTime(2026, 11, 5, 20).millisecondsSinceEpoch,
+    });
+    FoundPayment payment = (await find()).single;
+    expect(payment.parsed.reference, isNull);
+    await addFromBankMessages([payment.message], notify: false);
+    await sharedPreferences.clear();
+    expect((await find()).single.status, FoundPaymentStatus.added);
+  });
+
   test("one entered by hand is pointed out once", () async {
     AddedBankTransaction example = await () async {
       receive("example@ybl", 90, DateTime(2026, 11, 20, 12), 9);

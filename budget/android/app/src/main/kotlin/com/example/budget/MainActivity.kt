@@ -34,6 +34,13 @@ class MainActivity: FlutterFragmentActivity() {
                     BankMessages.setEnabled(this, call.arguments as Boolean)
                     result.success(null)
                 }
+                "activeFeatures" -> result.success(
+                    mapOf(
+                        "messages" to (BankMessages.isEnabled(this) && hasSmsPermission()),
+                        "location" to (PlaceFinder.isEnabled(this) &&
+                            PlaceFinder.hasPreciseLocation(this))
+                    )
+                )
                 "readInbox" -> try {
                     val since = call.argument<Number>("since")!!.toLong()
                     val until = call.argument<Number>("until")?.toLong() ?: Long.MAX_VALUE

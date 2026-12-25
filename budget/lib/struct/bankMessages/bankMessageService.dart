@@ -11,6 +11,7 @@ import 'package:budget/struct/bankMessages/categoryPredictor.dart';
 import 'package:budget/struct/bankMessages/knownShops.dart';
 import 'package:budget/struct/bankMessages/shopModel.dart';
 import 'package:budget/struct/databaseGlobal.dart';
+import 'package:budget/struct/languageMap.dart';
 import 'package:budget/struct/notificationsGlobal.dart';
 import 'package:budget/struct/settings.dart';
 import 'package:drift/drift.dart' hide Column;
@@ -64,12 +65,26 @@ bool get bankMessagesEnabled =>
 /// missed since last time.
 Future<void> initBankMessages() async {
   if (!bankMessagesEnabled) return;
+  await turnOffIfNotActive();
+  if (!bankMessagesEnabled) return;
   _channel.setMethodCallHandler((call) async {
     if (call.method == "onMessages" && bankMessagesEnabled)
       await addFromBankMessages(_decodeMessages(call.arguments));
   });
   _listenForNotificationActions();
   await scanMissedBankMessages();
+}
+
+/// A restored backup brings the settings along, but not the permissions or what
+/// Android was told. Otherwise the switches would be on while nothing happens.
+Future<void> turnOffIfNotActive() async {
+  Map active = await _channel.invokeMethod<Map>("activeFeatures") ?? {};
+  if (active["messages"] != true)
+    await updateSettings("bankMessages", false, updateGlobalState: false);
+  if (active["location"] != true &&
+      appStateSettings["bankMessagesLocation"] == true)
+    await updateSettings("bankMessagesLocation", false,
+        updateGlobalState: false);
 }
 
 Future<bool> requestBankMessagesPermission() async =>
@@ -166,6 +181,7 @@ Future<List<FoundPayment>> findPaymentsBetween(
             start.subtract(Duration(days: 2)), end.add(Duration(days: 2)))))
       .get();
   Set<String> addedReferences = {};
+  List<Transaction> addedWithoutReference = [];
   List<Transaction> entered = [];
   for (Transaction transaction in existing) {
     if (!transaction.note.startsWith(_notePrefix))
@@ -173,6 +189,8 @@ Future<List<FoundPayment>> findPaymentsBetween(
     else if (RegExp(r"\nRef (\S+)").firstMatch(transaction.note)
         case Match match)
       addedReferences.add("${match.group(1)}:${transaction.income}");
+    else
+      addedWithoutReference.add(transaction);
   }
 
   List<FoundPayment> found = [];
@@ -185,7 +203,16 @@ Future<List<FoundPayment>> findPaymentsBetween(
     if (parsed.reference != null && !inRange.add(reference)) continue;
 
     FoundPaymentStatus status = FoundPaymentStatus.isNew;
-    if (_wasSeen(message, parsed) || addedReferences.contains(reference)) {
+    // The notes also tell after a backup was restored on another phone
+    bool wasAdded = _wasSeen(message, parsed) ||
+        addedReferences.contains(reference) ||
+        parsed.reference == null &&
+            addedWithoutReference.any((transaction) =>
+                transaction.income == parsed.isIncome &&
+                (transaction.amount.abs() - parsed.amount).abs() < 0.005 &&
+                transaction.dateCreated.difference(parsed.date).abs() <
+                    Duration(minutes: 5));
+    if (wasAdded) {
       status = FoundPaymentStatus.added;
     } else {
       int match = entered.indexWhere((transaction) =>
@@ -682,7 +709,8 @@ String describeParsedBankMessage(ParsedBankMessage parsed) {
   if (prediction == null && !transaction.income)
     return (
       title: "What was $amount for?",
-      body: "Paid to $payee. Pick a category below, and Cashew will use it "
+      body:
+          "Paid to $payee. Pick a category below, and $globalAppName will use it "
           "next time.",
     );
 
@@ -878,7 +906,7 @@ Future<void> handleNotificationAction(
       title: "${_formatRupees(changed.amount.abs())} is now ${category.name}",
       body: [
         if (isNew) "Created the category ${category.name}.",
-        "Cashew will use it for the next payment to "
+        "$globalAppName will use it for the next payment to "
             "${_readablePayee(_payeeFromNote(changed.note)) ?? "this payee"}.",
       ].join(" "),
     ),
