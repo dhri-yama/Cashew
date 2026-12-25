@@ -472,24 +472,27 @@ Future<void> applyCorrections(
   // Not while a message is being handled
   _queue = _queue.then((_) async {
     try {
-      // Oldest first, so the accounts are created in the order of use
-      for (PaymentCorrection correction in corrections.reversed) {
-        Transaction transaction = await database
-            .getTransactionFromPk(correction.transaction.transactionPk);
-        if (moveToAccounts && correction.accountName != null) {
-          transaction = transaction.copyWith(
-            walletFk: await _accountFor(correction.parsed),
-            note: _accountIn(transaction.note) != null
-                ? null
-                : transaction.note +
-                    _accountLine +
-                    correction.parsed.account!.name,
-          );
-          await database.createOrUpdateTransaction(transaction);
+      // In one step: all or nothing, and the app's screens update only once
+      await database.transaction(() async {
+        // Oldest first, so the accounts are created in the order of use
+        for (PaymentCorrection correction in corrections.reversed) {
+          Transaction transaction = await database
+              .getTransactionFromPk(correction.transaction.transactionPk);
+          if (moveToAccounts && correction.accountName != null) {
+            transaction = transaction.copyWith(
+              walletFk: await _accountFor(correction.parsed),
+              note: _accountIn(transaction.note) != null
+                  ? null
+                  : transaction.note +
+                      _accountLine +
+                      correction.parsed.account!.name,
+            );
+            await database.createOrUpdateTransaction(transaction);
+          }
+          if (correction.move != null && uncounted.contains(correction))
+            await _markAsOwnMove(transaction, correction.move!);
         }
-        if (correction.move != null && uncounted.contains(correction))
-          await _markAsOwnMove(transaction, correction.move!);
-      }
+      });
       completer.complete();
     } catch (e, stackTrace) {
       completer.completeError(e, stackTrace);
