@@ -8,7 +8,10 @@ import 'package:budget/pages/detailedChangelogPage.dart';
 import 'package:budget/pages/onBoardingPage.dart';
 import 'package:budget/struct/databaseGlobal.dart';
 import 'package:budget/struct/languageMap.dart';
+import 'package:budget/struct/bankMessages/bankMessageService.dart'
+    show stopAndForgetBankMessages;
 import 'package:budget/struct/settings.dart';
+import 'package:budget/widgets/exportDB.dart';
 import 'package:budget/widgets/button.dart';
 import 'package:budget/widgets/framework/popupFramework.dart';
 import 'package:budget/widgets/moreIcons.dart';
@@ -756,10 +759,16 @@ void deleteAllDataFlow(BuildContext context) {
   openPopup(
     context,
     title: "erase-everything".tr(),
-    description: "erase-everything-description".tr(),
+    description:
+        "Removes your transactions, accounts, categories, settings, learned labels and saved places from this phone. This can't be undone. Export a data file first if you may want them back.",
     icon: appStateSettings["outlinedIcons"]
         ? Icons.warning_outlined
         : Icons.warning_rounded,
+    onExtraLabel: "Export first",
+    onExtra: () async {
+      popRoute(context);
+      await exportDB(boxContext: context);
+    },
     onExtraLabel2: "erase-synced-data-and-cloud-backups".tr(),
     onExtra2: () {
       popRoute(context);
@@ -1004,6 +1013,8 @@ class AboutDeepLinking extends StatelessWidget {
 // Note that this is different than forceDeleteDB()
 Future clearDatabase(BuildContext context) async {
   openLoadingPopup(context);
+  // First, so that no message is added while the rest is removed
+  await stopAndForgetBankMessages();
   await Future.wait([database.deleteEverything(), sharedPreferences.clear()]);
   await database.close();
   popRoute(context);

@@ -1,6 +1,9 @@
 import 'package:budget/database/generatePreviewData.dart';
 import 'package:budget/database/tables.dart';
 import 'package:budget/functions.dart';
+import 'package:budget/struct/bankMessages/bankMessageService.dart'
+    show isFromMessage;
+import 'package:budget/widgets/transactionMessagePopup.dart';
 import 'package:budget/pages/addBudgetPage.dart';
 import 'package:budget/pages/addCategoryPage.dart';
 import 'package:budget/pages/addObjectivePage.dart';
@@ -1090,6 +1093,7 @@ class _AddTransactionPageState extends State<AddTransactionPage>
               });
             },
             setSelectedNoteController: setSelectedNoteController,
+            transaction: widget.transaction,
           ),
         ),
       ],
@@ -4283,11 +4287,15 @@ class TransactionNotesTextInput extends StatefulWidget {
   const TransactionNotesTextInput({
     required this.noteInputController,
     required this.setNotesInputFocused,
+    this.transaction,
     required this.setSelectedNoteController,
     super.key,
   });
   final TextEditingController noteInputController;
   final Function(bool) setNotesInputFocused;
+
+  /// Set when an existing transaction is edited
+  final Transaction? transaction;
   final Function(String note, {bool setInput}) setSelectedNoteController;
 
   @override
@@ -4354,6 +4362,35 @@ class _TransactionNotesTextInputState extends State<TransactionNotesTextInput> {
           getPlatform() == PlatformOS.isIOS ? 8 : 15),
       child: Column(
         children: [
+          if (widget.transaction != null &&
+              isFromMessage(widget.transaction!) &&
+              getPlatform(ignoreEmulation: true) == PlatformOS.isAndroid) ...[
+            LinkInNotes(
+              color: (appStateSettings["materialYou"]
+                  ? Theme.of(context).colorScheme.secondaryContainer
+                  : getColor(context, "canvasContainer")),
+              link: "Show the bank message",
+              iconData: appStateSettings["outlinedIcons"]
+                  ? Icons.sms_outlined
+                  : Icons.sms_rounded,
+              iconDataAfter: appStateSettings["outlinedIcons"]
+                  ? Icons.chevron_right_outlined
+                  : Icons.chevron_right_rounded,
+              onTap: () =>
+                  openMessageOfTransaction(context, widget.transaction!),
+            ),
+            HorizontalBreak(
+              padding: EdgeInsetsDirectional.zero,
+              color: appStateSettings["materialYou"]
+                  ? dynamicPastel(
+                      context,
+                      Theme.of(context).colorScheme.secondaryContainer,
+                      amount: 0.1,
+                      inverse: true,
+                    )
+                  : getColor(context, "lightDarkAccent"),
+            ),
+          ],
           Focus(
             child: TextInput(
               // Allow the user to edit the notes and scroll freely

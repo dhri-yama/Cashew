@@ -252,6 +252,13 @@ void main() {
     expect(next.category.name, "Groceries");
   });
 
+  /// As versions without an account for each bank did
+  Future<Transaction> addToMain(BankMessage message) async {
+    Transaction added = (await add(message)).transaction;
+    await database.createOrUpdateTransaction(added.copyWith(walletFk: "0"));
+    return await database.getTransactionFromPk(added.transactionPk);
+  }
+
   Future<List<String?>> currencies() async =>
       [for (var wallet in await database.getAllWallets()) wallet.currency];
   Future<void> setCurrency(String currency) => database
@@ -261,33 +268,33 @@ void main() {
   test("payments are in rupees although the app started in dollars", () async {
     await setCurrency("usd");
     AddedBankTransaction added = await add(pay("SWIGGY", 240, night));
-    expect(added.transaction.walletFk, "0");
     expect(added.transaction.amount, -240);
-    expect(await currencies(), ["inr", "usd"]);
+    // The selected account and the new one for the bank
+    expect(await currencies(), ["inr", "usd", "inr"]);
   });
 
   test("payments that were already added in dollars are corrected", () async {
-    await add(pay("SWIGGY", 240, night));
+    await addToMain(pay("SWIGGY", 240, night));
     await setCurrency("usd");
     await correctAccountCurrency();
-    expect(await currencies(), ["inr", "usd"]);
+    expect(await currencies(), ["inr", "usd", "usd"]);
     expect((await database.select(database.transactions).get()).single.amount,
         -240);
   });
 
   test("an account really used in dollars is left alone", () async {
-    AddedBankTransaction own = await add(pay("SWIGGY", 240, night));
-    await database.createOrUpdateTransaction(
-        own.transaction.copyWith(note: "Lunch in New York"));
+    Transaction own = await addToMain(pay("SWIGGY", 240, night));
+    await database
+        .createOrUpdateTransaction(own.copyWith(note: "Lunch in New York"));
     await setCurrency("usd");
     await correctAccountCurrency();
-    expect(await currencies(), ["usd", "usd"]);
+    expect(await currencies(), ["usd", "usd", "usd"]);
     AddedBankTransaction added = await add(pay("ZOMATO", 90, night));
-    expect(await currencies(), ["usd", "usd", "inr"]);
+    expect(await currencies(), ["usd", "usd", "usd", "inr"]);
     expect(added.transaction.walletFk,
         (await database.getAllWallets()).last.walletPk);
     await add(pay("ZOMATO", 95, night));
-    expect((await currencies()).length, 3);
+    expect((await currencies()).length, 4);
   });
 
   test("a top-up of Amazon Pay isn't taken for shopping", () async {

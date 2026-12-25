@@ -242,6 +242,11 @@ final RegExp _mandate = RegExp(
 );
 final RegExp _mandateForFund = RegExp(r"^MUT[\s\-/_:]+", caseSensitive: false);
 
+final RegExp _gluedEnding = RegExp(
+  r"(?<=[a-z]{4})(?:(?:pvt|private)[\s.]?(?:ltd|limited)|limited|ltd|llp)\b",
+  caseSensitive: false,
+);
+
 /// The payee without what banks and payment companies put around it:
 /// "NACH-MUT-GROWW INVEST TECH P Kotak Bank." is "GROWW INVEST TECH P" and
 /// "ACH D- BAJAJ FINANCE LTD-P400PHT8812345" is "BAJAJ FINANCE LTD"
@@ -251,7 +256,9 @@ String cleanPayee(String payee) {
       .trim()
       // The company that handled a card payment: "PAYU*SWIGGY"
       .replaceFirst(RegExp(r"^[A-Za-z]{2,10}\s?\*\s*(?=[A-Za-z]{2})"), "")
-      .replaceFirst(RegExp(r"^www[\s.]+", caseSensitive: false), "");
+      .replaceFirst(RegExp(r"^www[\s.]+", caseSensitive: false), "")
+      // "RentomojoPvtLtd"
+      .replaceFirstMapped(_gluedEnding, (match) => " ${match.group(0)}");
   if (_mandate.hasMatch(cleaned))
     cleaned = cleaned
         .replaceFirst(_mandate, "")

@@ -1236,6 +1236,12 @@ const Map<ShopType, Map<String, String>> knownBrands = {
   },
   ShopType.bills: {
     "HDFC Life": "hdfc life|hdfclife|hdfc standard life",
+    "Rentomojo": "rentomojo|rento mojo|edunetwork",
+    "Furlenco": "furlenco|house of kieraya|kieraya",
+    "Rentickle": "rentickle",
+    "Cityfurnish": "cityfurnish|city furnish",
+    "Fabrento": "fabrento",
+    "GrabOnRent": "grabonrent|grab on rent",
     "HDFC Ergo": "hdfc ergo|hdfcergo",
     "ICICI Lombard": "icici lombard|icicilombard",
     "ICICI Prudential Life":

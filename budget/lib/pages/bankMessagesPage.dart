@@ -2,6 +2,7 @@ import 'package:app_settings/app_settings.dart';
 import 'package:budget/struct/bankMessages/bankMessageService.dart';
 import 'package:budget/struct/bankMessages/bankMessageParser.dart';
 import 'package:budget/struct/settings.dart';
+import 'package:budget/pages/correctPaymentsPage.dart';
 import 'package:budget/functions.dart';
 import 'package:budget/colors.dart';
 import 'package:budget/widgets/tappable.dart';
@@ -121,6 +122,13 @@ class _BankMessagesPageState extends State<BankMessagesPage>
     if (!mounted) return;
     setState(() => permissionDenied = !granted);
     if (granted) pushRoute(context, BankMessagesPreviewPage());
+  }
+
+  Future<void> openCorrections() async {
+    bool granted = await requestBankMessagesPermission();
+    if (!mounted) return;
+    setState(() => permissionDenied = !granted);
+    if (granted) pushRoute(context, CorrectPaymentsPage());
   }
 
   Future<void> addFromDateRange() async {
@@ -244,6 +252,15 @@ class _BankMessagesPageState extends State<BankMessagesPage>
               "Choose the days, then which payments in those messages to add",
           icon: outlined ? Icons.date_range_outlined : Icons.date_range_rounded,
           onTap: addFromDateRange,
+        ),
+        SettingsContainer(
+          title: "Correct earlier payments",
+          description:
+              "Move them to the account of their bank, and stop counting card bills and transfers between your accounts",
+          icon: outlined
+              ? Icons.auto_fix_high_outlined
+              : Icons.auto_fix_high_rounded,
+          onTap: openCorrections,
         ),
       ],
     );

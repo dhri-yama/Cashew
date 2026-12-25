@@ -28,7 +28,7 @@ Future<void> _rememberAppNotification(BankMessage message) async {
       "body": message.body,
       "date": message.date.millisecondsSinceEpoch,
     }),
-    ...(sharedPreferences.getStringList(_appNotificationsKey) ?? []).take(19),
+    ...(sharedPreferences.getStringList(_appNotificationsKey) ?? []).take(199),
   ]);
 }
 
@@ -82,10 +82,11 @@ Future<bool> _mergeWithOtherSource(BankMessage message,
         (otherPayee == null || isAmazon(otherShop));
     String details = (other.note + "\n" + note)
         .split("\n")
-        .where((line) => line.startsWith("Ref "))
+        .where((line) => line.startsWith("Ref ") || line.startsWith("A/c "))
         .map((line) => "\n" + line)
         .join();
     Transaction merged = other.copyWith(
+        walletFk: fromApp ? null : await _accountFor(parsed),
         note: _notePrefix +
             (otherPayee ?? "unknown payee") +
             details +

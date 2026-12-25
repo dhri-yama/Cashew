@@ -633,6 +633,15 @@ class SettingsPageContent extends StatelessWidget {
           isOutlinedButton: false,
           forceButtonName: "google-drive".tr(),
         ),
+
+        SettingsContainer(
+          title: "Remove All Data",
+          description: "Start again with an empty app",
+          icon: appStateSettings["outlinedIcons"]
+              ? Icons.delete_sweep_outlined
+              : Icons.delete_sweep_rounded,
+          onTap: () => deleteAllDataFlow(context),
+        ),
       ],
     );
   }

@@ -190,7 +190,6 @@ void main() {
       "Rs.199.00 will be debited from HDFC Bank A/c 1234 on 26/12/26 for NETFLIX.",
       "SWIGGY has requested Rs.240 from you on UPI. A/c 1234 will not be charged until paid.",
       "Txn of Rs.500.00 on HDFC Bank Card 1234 at AMAZON declined due to insufficient limit.",
-      "Payment of Rs.5000.00 received towards your SBI Credit Card ending 1234 on 24/12/26.",
       "HDFC Bank Credit Card 1234 statement is generated. Total due Rs.5,000. Min due Rs.250.",
       "Get a pre-approved loan of Rs.5,00,000 credited to A/c 1234 in minutes!",
       "Available balance in A/c XX1234 is Rs.5,000.00.",

@@ -173,6 +173,23 @@ void main() {
           PredictionReason.habit);
     });
 
+    test("removing all data leaves nothing learned", () async {
+      phoneIsAt = {"latitude": 12.9716, "longitude": 77.5946, "accuracy": 15};
+      Transaction tea = (await add("shop@ybl")).transaction;
+      await database.createOrUpdateTransaction(
+          tea.copyWith(categoryFk: "2", name: "Tea"));
+      expect((await add("new@ybl")).category.name, "Tea");
+
+      await stopAndForgetBankMessages();
+      await Future.wait(
+          [database.deleteEverything(), sharedPreferences.clear()]);
+      await sharedPreferences.reload();
+      expect(sharedPreferences.getKeys(), isEmpty);
+      expect(await database.select(database.transactions).get(), isEmpty);
+      expect(await database.getAllWallets(), isEmpty);
+      expect(folder.listSync().map((file) => file.path), isEmpty);
+    });
+
     test("no lookup for brands, old messages or when switched off", () async {
       phoneIsAt = null;
       await add("SWIGGY");
