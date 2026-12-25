@@ -8,8 +8,8 @@ import 'package:flutter/services.dart';
 // knownShops.dart. Runs on the phone. Made by tools/shop_model, which has to
 // split names into features in exactly the same way.
 
-const int _buckets = 1 << 16;
-const double _minimumConfidence = 0.6;
+const int _buckets = 1 << 18;
+const double _minimumConfidence = 0.5;
 
 /// In the model's order. Null is anything that isn't a shop with a clear type,
 /// such as a person.
@@ -24,7 +24,11 @@ const List<ShopType?> _labels = [
   ShopType.entertainment,
   ShopType.health,
   ShopType.beauty,
+  ShopType.bills,
 ];
+
+const int _hashStart = 2166136261;
+int _hash(int hash, int next) => ((hash ^ next) * 16777619) & 0xFFFFFFFF;
 
 class ShopModel {
   ShopModel(ByteData data)
@@ -50,16 +54,33 @@ class ShopModel {
     List<int> text = " ${lettersOf(payee)} ".codeUnits;
     List<int> sums = List.filled(_labels.length, 0);
     int count = 0;
+    void add(int hash) {
+      int row = ((hash ^ (hash >> 16)) & (_buckets - 1)) * _labels.length;
+      for (int label = 0; label < sums.length; label++)
+        sums[label] += _weights[row + label];
+      count++;
+    }
+
+    // Pieces of 3 to 6 letters
     for (int start = 0; start < text.length; start++) {
-      int hash = 2166136261;
+      int hash = _hashStart;
       for (int i = 0; i < 6 && start + i < text.length; i++) {
-        hash = ((hash ^ text[start + i]) * 16777619) & 0xFFFFFFFF;
-        if (i < 2) continue;
-        int row = ((hash ^ (hash >> 16)) & (_buckets - 1)) * _labels.length;
-        for (int label = 0; label < sums.length; label++)
-          sums[label] += _weights[row + label];
-        count++;
+        hash = _hash(hash, text[start + i]);
+        if (i >= 2) add(hash);
       }
+    }
+    // Whole words, and each word with the one before it
+    int previous = 0;
+    int word = _hashStart + 1;
+    for (int letter in text.skip(1)) {
+      if (letter != 32) {
+        word = _hash(word, letter);
+        continue;
+      }
+      add(word);
+      if (previous != 0) add(_hash(previous, word));
+      previous = (word * 31) & 0xFFFFFFFF;
+      word = _hashStart + 1;
     }
     double scale = _scale / sqrt(max(count, 1));
     List<double> odds = [
