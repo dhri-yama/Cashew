@@ -147,8 +147,8 @@ double _weight(LabelledPayment past,
 }
 
 /// For a payee that was never seen, at a spot where the user paid before: the
-/// same tea stall with a new QR code. Needs two days that agree, because a spot
-/// can also be home or a mall.
+/// same tea stall with a new QR code. A spot with mixed labels, such as home or
+/// a mall, gives no guess.
 CategoryPrediction? predictFromPlace({
   required double amount,
   required bool isIncome,
@@ -165,9 +165,17 @@ CategoryPrediction? predictFromPlace({
   }
   CategoryPrediction? prediction = _heaviest(weights, PredictionReason.place);
   if (prediction == null || prediction.confidence < 0.7) return null;
-  if (_daysWith(prediction.label, weights.keys) < 2) return null;
+  if (!_isEstablished(prediction.label, weights.keys, automaticDays: 2))
+    return null;
   return prediction;
 }
+
+/// One payment that the user labelled is enough. Labels that were only ever
+/// automatic need several days, otherwise one wrong guess leads to the next.
+bool _isEstablished(CategoryLabel label, Iterable<LabelledPayment> payments,
+        {required int automaticDays}) =>
+    payments.any((past) => past.label == label && past.chosenByUser) ||
+    _daysWith(label, payments) >= automaticDays;
 
 /// Payments just after midnight belong to the evening before
 int _daysWith(CategoryLabel label, Iterable<LabelledPayment> payments) => {
@@ -199,11 +207,12 @@ CategoryPrediction? predictFromHabit({
     if (place != null &&
         past.place != null &&
         place.metersTo(past.place!) > _elsewhereMeters) continue;
-    weights[past] = 1;
+    weights[past] = _weight(past, amount: amount, date: date, place: place);
   }
   CategoryPrediction? prediction = _heaviest(weights, PredictionReason.habit);
   if (prediction == null || prediction.confidence < 0.7) return null;
-  if (_daysWith(prediction.label, weights.keys) < 4) return null;
+  if (!_isEstablished(prediction.label, weights.keys, automaticDays: 4))
+    return null;
   return prediction;
 }
 

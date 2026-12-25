@@ -600,7 +600,7 @@ String describeParsedBankMessage(ParsedBankMessage parsed) {
     PredictionReason.knownShop => "Recognised the shop.",
     PredictionReason.place => "A guess: you've paid for this here before.",
     PredictionReason.habit =>
-      "A guess: you often pay about this much for this at this time.",
+      "A guess: you paid about this much for this around this time before.",
     null => "",
   };
   return (

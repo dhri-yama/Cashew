@@ -23,6 +23,7 @@ LabelledPayment past(int day,
         {CategoryLabel label = tea,
         Place? place = teaStall,
         double amount = 20,
+        bool chosenByUser = true,
         String payee = "old@ybl"}) =>
     LabelledPayment(
       payee: payee,
@@ -32,6 +33,7 @@ LabelledPayment past(int day,
       isIncome: false,
       date: night.add(Duration(days: day)),
       place: place,
+      chosenByUser: chosenByUser,
     );
 
 void main() {
@@ -54,9 +56,20 @@ void main() {
     expect(atPlace(history, teaStall, amount: 900), isNull);
   });
 
-  test("one visit or a mixed spot such as home is not enough", () {
-    expect(atPlace([past(0)], teaStall), isNull);
-    expect(atPlace([past(0), past(0)], teaStall), isNull);
+  test("one labelled payment is enough, one automatic label isn't", () {
+    CategoryPrediction? habit(List<LabelledPayment> history) =>
+        predictFromHabit(
+            amount: 20,
+            isIncome: false,
+            date: night.add(Duration(days: 5)),
+            history: history);
+    expect(atPlace([past(0)], teaStall)!.label, tea);
+    expect(habit([past(0)])!.label, tea);
+    expect(atPlace([past(0, chosenByUser: false)], teaStall), isNull);
+    expect(habit([past(0, chosenByUser: false)]), isNull);
+  });
+
+  test("a mixed spot such as home gives no guess", () {
     expect(
         atPlace([
           past(0),
@@ -155,7 +168,9 @@ void main() {
       expect(guess.prediction!.reason, PredictionReason.place);
 
       await forgetPlaces();
-      expect((await add("another@ybl")).prediction, isNull);
+      // Without the place, the time of day is still a hint
+      expect((await add("another@ybl")).prediction!.reason,
+          PredictionReason.habit);
     });
 
     test("no lookup for brands, old messages or when switched off", () async {
