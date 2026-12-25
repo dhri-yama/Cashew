@@ -190,6 +190,26 @@ void main() {
     expect(cash.transaction.name, "Cash Withdrawal");
   });
 
+  test("payments that an older version didn't recognise are labelled",
+      () async {
+    AddedBankTransaction old = await add(pay("QXZ VBR", 700, night));
+    AddedBankTransaction unknown = await add(pay("SURESH KUMAR", 90, night));
+    expect(old.category.name, needsLabelCategoryName);
+    await database.createOrUpdateTransaction(
+        old.transaction.copyWith(note: "Bank message: HENNESNMAURITZ"));
+    await labelUnlabelled();
+    Transaction labelled =
+        await database.getTransactionFromPk(old.transaction.transactionPk);
+    expect(labelled.name, "H&M");
+    expect((await database.getCategoryInstance(labelled.categoryFk)).name,
+        "Shopping");
+    expect(labelled.amount, -700);
+    expect(
+        (await database.getTransactionFromPk(unknown.transaction.transactionPk))
+            .categoryFk,
+        unknown.transaction.categoryFk);
+  });
+
   test("a label is remembered although the bank changes the number", () async {
     await relabel(await add(pay("ZXQVBR9875011", 700, night)), "2");
     AddedBankTransaction next = await add(pay("ZXQVBR1234567", 90, night));

@@ -9,6 +9,7 @@ import 'package:budget/functions.dart';
 import 'package:budget/struct/bankMessages/bankMessageParser.dart';
 import 'package:budget/struct/bankMessages/categoryPredictor.dart';
 import 'package:budget/struct/bankMessages/knownShops.dart';
+import 'package:budget/struct/bankMessages/orderMessageParser.dart';
 import 'package:budget/struct/bankMessages/shopModel.dart';
 import 'package:budget/struct/databaseGlobal.dart';
 import 'package:budget/struct/languageMap.dart';
@@ -20,6 +21,9 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:timezone/timezone.dart' as tz;
+
+part 'orderQuestions.dart';
 
 // Adds transactions from the bank's SMS alerts and labels them.
 //
@@ -74,6 +78,7 @@ Future<void> initBankMessages() async {
   });
   _listenForNotificationActions();
   await correctAccountCurrency();
+  await labelUnlabelled();
   await scanMissedBankMessages();
 }
 
@@ -317,7 +322,12 @@ Future<List<AddedBankTransaction>> addFromBankMessages(
         ..sort((a, b) => a.date.compareTo(b.date))) {
         AddedBankTransaction? result =
             await _addFromBankMessage(message, evenIfAdded: evenIfAdded);
-        if (result == null) continue;
+        if (result == null) {
+          // An older period being added shouldn't ask anything
+          if (notify && parseBankMessage(message) == null)
+            await _considerOrder(message);
+          continue;
+        }
         added.add(result);
         if (notify) await _notify(result);
       }
@@ -343,6 +353,13 @@ Future<AddedBankTransaction?> _addFromBankMessage(BankMessage message,
   };
   String? payee = parsed.isCashWithdrawal ? "Cash withdrawal" : parsed.payee;
   KnownShop? shop = payee == null ? null : findKnownShop(payee);
+  String note = _notePrefix +
+      (payee ?? "unknown payee") +
+      (parsed.reference == null ? "" : "\nRef " + parsed.reference!);
+  if (await _findAddedFromOrder(parsed, payee, note) != null) {
+    await _markSeen(message, parsed);
+    return null;
+  }
 
   // A brand is recognised by its name, and is often paid online from anywhere
   Place? place = parsed.isIncome || shop?.name != null
@@ -364,9 +381,7 @@ Future<AddedBankTransaction?> _addFromBankMessage(BankMessage message,
       transactionPk: "-1",
       name: title,
       amount: parsed.amount * (parsed.isIncome ? 1 : -1),
-      note: _notePrefix +
-          (payee ?? "unknown payee") +
-          (parsed.reference == null ? "" : "\nRef " + parsed.reference!),
+      note: note,
       categoryFk: category.categoryPk,
       subCategoryFk: prediction?.label.subCategoryPk,
       walletFk: await _walletFor(parsed.accountEnding),
@@ -383,12 +398,66 @@ Future<AddedBankTransaction?> _addFromBankMessage(BankMessage message,
   await _markSeen(message, parsed);
   await _rememberAutomaticLabel(transaction);
   if (place != null) await _rememberPlace(transaction, place);
+  await _settleOrderWith(transaction);
   return AddedBankTransaction(
     transaction: transaction,
     payee: payee,
     category: categoriesByPk[prediction?.label.subCategoryPk] ?? category,
     prediction: prediction,
   );
+}
+
+/// Payments that nobody labelled yet may be recognised by a newer version, or
+/// from what the user labelled since
+Future<void> labelUnlabelled() async {
+  List<TransactionCategory> categories =
+      await database.getAllCategories(includeSubCategories: true);
+  TransactionCategory? unlabelled = categories
+      .where((category) => category.name == needsLabelCategoryName)
+      .firstOrNull;
+  if (unlabelled == null) return;
+  Map<String, TransactionCategory> categoriesByPk = {
+    for (TransactionCategory category in categories)
+      category.categoryPk: category
+  };
+  List<Transaction> waiting = await (database.select(database.transactions)
+        ..where((t) =>
+            t.categoryFk.equals(unlabelled.categoryPk) &
+            t.note.like(_notePrefix + "%")))
+      .get();
+  for (Transaction transaction in waiting) {
+    String? payee = _payeeFromNote(transaction.note);
+    if (payee == null) continue;
+    KnownShop? shop = findKnownShop(payee);
+    CategoryPrediction? prediction = await _predict(
+      ParsedBankMessage(
+        amount: transaction.amount.abs(),
+        isIncome: transaction.income,
+        payee: payee,
+        reference: null,
+        accountEnding: null,
+        date: transaction.dateCreated,
+      ),
+      payee,
+      shop,
+      null,
+      categories,
+      categoriesByPk,
+    );
+    // The time and amount alone were not enough before either
+    if (prediction == null ||
+        prediction.reason == PredictionReason.habit ||
+        prediction.reason == PredictionReason.place) continue;
+    bool hasOwnTitle = _automaticLabels()[transaction.transactionPk] !=
+        _labelFingerprint(transaction);
+    Transaction labelled = transaction.copyWith(
+      name: hasOwnTitle ? null : prediction.title ?? _readablePayee(payee),
+      categoryFk: prediction.label.categoryPk,
+      subCategoryFk: Value(prediction.label.subCategoryPk),
+    );
+    await database.createOrUpdateTransaction(labelled);
+    await _rememberAutomaticLabel(labelled);
+  }
 }
 
 Future<CategoryPrediction?> _predict(
@@ -932,6 +1001,10 @@ void _listenForNotificationActions() {
 
 Future<void> handleNotificationAction(
     String transactionPk, String action, String? input) async {
+  if (transactionPk.startsWith(_orderPrefix))
+    return await _handleOrderAction(
+        transactionPk.substring(_orderPrefix.length), action, input);
+
   Transaction transaction;
   try {
     transaction = await database.getTransactionFromPk(transactionPk);

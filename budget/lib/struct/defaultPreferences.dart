@@ -129,6 +129,7 @@ Future<Map<String, dynamic>> getDefaultPreferences() async {
     "notificationScanning": false,
     "bankMessages": false,
     "bankMessagesLocation": false,
+    "bankMessagesOrders": true,
     "accountColorfulAmountsWithArrows": false,
     "netTotalsColorful": false,
     "EmailAutoTransactions-amountOfEmails": 10,

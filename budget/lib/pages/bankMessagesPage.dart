@@ -155,6 +155,18 @@ class _BankMessagesPageState extends State<BankMessagesPage>
           ),
         if (enabled)
           SettingsContainerSwitch(
+            title: "Ask about orders without a payment",
+            description:
+                "When a shop's message confirms an order but the bank's message is missing, such as when you paid from a wallet",
+            initialValue: appStateSettings["bankMessagesOrders"] != false,
+            onSwitched: (value) => updateSettings("bankMessagesOrders", value,
+                updateGlobalState: false),
+            icon: outlined
+                ? Icons.shopping_bag_outlined
+                : Icons.shopping_bag_rounded,
+          ),
+        if (enabled)
+          SettingsContainerSwitch(
             title: "Use location",
             description:
                 "Remembers where you paid, to guess the category at a spot you've paid at before. Kept on this phone only.",
