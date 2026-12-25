@@ -34,6 +34,19 @@ object BankMessages {
     fun setEnabled(context: Context, enabled: Boolean) =
         preferences(context).edit().putBoolean("enabled", enabled).apply()
 
+    /** To the app if it's open, otherwise to a job. Main thread only. */
+    fun deliver(context: Context, sender: String, body: String, date: Long) {
+        val channel = appChannel
+        if (channel != null) {
+            channel.invokeMethod(
+                "onMessages",
+                listOf(mapOf("sender" to sender, "body" to body, "date" to date))
+            )
+        } else {
+            BankMessageJob.schedule(context, sender, body, date)
+        }
+    }
+
     /** Answers with null if the location isn't known */
     fun findPlace(context: Context, result: MethodChannel.Result) =
         PlaceFinder.find(context) { location ->
@@ -85,15 +98,7 @@ class BankMessageReceiver : BroadcastReceiver() {
             .forEach { (sender, parts) ->
                 val body = parts.joinToString("") { it.messageBody ?: "" }
                 if (PlaceFinder.mayBePayment(sender, body)) PlaceFinder.startEarly(context)
-                val appChannel = BankMessages.appChannel
-                if (appChannel != null) {
-                    appChannel.invokeMethod(
-                        "onMessages",
-                        listOf(mapOf("sender" to sender, "body" to body, "date" to now))
-                    )
-                } else {
-                    BankMessageJob.schedule(context, sender, body, now)
-                }
+                BankMessages.deliver(context, sender, body, now)
             }
     }
 }

@@ -1,16 +1,16 @@
 payee,type,kind
-UNACADEMY,other,brand
-BYJUS THINK AND LEARN,other,brand
-KENDRIYA VIDYALAYA SANGAT,other,brand
+UNACADEMY,education,brand
+BYJUS THINK AND LEARN,education,brand
+KENDRIYA VIDYALAYA SANGAT,education,brand
 CRED CLUB,other,brand
-ZERODHA BROKING LTD,other,brand
-PHYSICSWALLAH,other,brand
-HDFC LIFE INSURANCE CO,other,brand
-KREDITBEE,other,brand
-INDIAN CLEARING CORP LTD,other,brand
-ACKO GENERAL INSURANCE,other,brand
-POLICYBAZAAR INSURANCE,other,brand
-LIC OF INDIA,other,brand
+ZERODHA BROKING LTD,investments,brand
+PHYSICSWALLAH,education,brand
+HDFC LIFE INSURANCE CO,bills,brand
+KREDITBEE,bills,brand
+INDIAN CLEARING CORP LTD,investments,brand
+ACKO GENERAL INSURANCE,bills,brand
+POLICYBAZAAR INSURANCE,bills,brand
+LIC OF INDIA,bills,brand
 LEELA BAI,other,local
 SHWETA JOSHI,other,local
 MRS ANITA DSOUZA,other,local
@@ -31,7 +31,7 @@ SUBHASH CHANDER,other,local
 DINESH MURMU,other,local
 SOURAV BANERJEE,other,local
 SK SAMIM,other,local
-ADITYA TUTORIALS,other,local
+ADITYA TUTORIALS,education,local
 HARPREETSINGH,other,local
 VIGNESH AND CO,other,local
 NAGARAJ H M,other,local
@@ -76,7 +76,7 @@ SREEJITH K V,other,local
 GLOBAL SOLUTIONS PVT LTD,other,local
 ARCHANA IYER,other,local
 SANTOSH TUKARAM JADHAV,other,local
-LITTLE STARS PRE SCHOOL,other,local
+LITTLE STARS PRE SCHOOL,education,local
 TENZIN DOLMA,other,local
 SHREE GANESH TRADERS,other,local
 PARAMJIT KAUR,other,local

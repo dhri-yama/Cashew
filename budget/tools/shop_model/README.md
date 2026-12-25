@@ -22,4 +22,17 @@ brand list and the training words. The settings and the threshold of 0.5 in the 
 were chosen on the first; keep the second for the final score. Both are made up in
 the style of bank messages, not taken from real ones.
 
+The model has no type for investments, cash and education, which only the built-in
+list recognises. Loans, insurance, investments, schools and courses used to count as
+"other" in both files.
+
+Other data looked at in December 2026:
+- `knownNames.dart` is mostly from the brands sold in India in
+  [name-suggestion-index](https://github.com/osmlab/name-suggestion-index) (BSD).
+- General words in `knownShops.dart`, with their usual misspellings ("GERNAL STORE",
+  "CHIKEN CENTER"), were picked by hand from the common phrases of Indian merchant
+  names in `siddu1419/merchantdb-data` on Hugging Face. It has no types.
+- The labelled Indian bank transactions on Hugging Face are made up, or have few
+  different shops.
+
 The other files the scripts leave here are git-ignored.

@@ -38,6 +38,7 @@ void main() {
       await database.into(database.wallets).insert(WalletsCompanion.insert(
           walletPk: Value(pk),
           name: pk == "0" ? "Main" : "Salary 5678",
+          currency: Value("inr"),
           order: int.parse(pk)));
     for (var (pk, name, income) in [
       ("1", "Dining", false),
@@ -111,6 +112,189 @@ void main() {
       expect((shop?.type, shop?.name), expected, reason: payee);
     });
     expect(findKnownShop("Delicious Corner"), isNull);
+  });
+
+  test("names that the bank cut off are recognised", () {
+    const Map<String, String?> payees = {
+      "MAKEMYTR9875011": "MakeMyTrip",
+      "MAKEMYTRIP INDIA PVT LTD": "MakeMyTrip",
+      "MAKEMYTRI": "MakeMyTrip",
+      "BOOKMYSH": "BookMyShow",
+      // Too short, or a different name
+      "MAKEM": null,
+      "Reliance": null,
+      "Forever 21": null,
+      "MAKHAN SINGH": null,
+      "SURESH KUMAR": null,
+    };
+    payees.forEach((payee, name) =>
+        expect(findKnownShop(payee)?.name, name, reason: payee));
+    expect(findKnownShop("MAKEMYTR9875011")!.type, ShopType.travel);
+  });
+
+  test("real payees that were missed", () async {
+    const Map<String, (ShopType?, String?)> payees = {
+      // From Dhri's phone
+      "NACH-MUT-GROWW INVEST TECH P Kotak Bank.": (
+        ShopType.investments,
+        "Groww"
+      ),
+      "Google": (ShopType.entertainment, "Google"),
+      "HENNESNMAURITZ": (ShopType.shopping, "H&M"),
+      "Cash withdrawal": (ShopType.cash, null),
+      // The same kinds
+      "NACH-MUT-HDFC AMC LTD Kotak Bank": (ShopType.investments, null),
+      "NACH-MUT-UNKNOWN NAME": (ShopType.investments, null),
+      "ACH D- Indian Clearing Corp-YAU8IM34JQUQ": (
+        ShopType.investments,
+        "Indian Clearing Corporation"
+      ),
+      "ZERODHA BROKING LTD": (ShopType.investments, "Zerodha"),
+      "SBI MUTUAL FUND": (ShopType.investments, null),
+      "ACH-DR-LIC OF INDIA-LICPREM0098123": (ShopType.bills, "LIC"),
+      "ACH D- BAJAJFINANCE LTD-P400PHT8812345": (
+        ShopType.bills,
+        "Bajaj Finance"
+      ),
+      "SBI Life Insurance": (ShopType.bills, "SBI Life"),
+      "GOOGLE INDIA PVT LTD": (ShopType.entertainment, "Google"),
+      "GOOGLE PLAY": (ShopType.entertainment, "Google Play"),
+      "APPLE.COM/BILL": (ShopType.entertainment, "Apple"),
+      "H&M": (ShopType.shopping, "H&M"),
+      "HENNES & MAURITZ RETAIL P": (ShopType.shopping, "H&M"),
+      "PAYU*SWIGGY": (ShopType.dining, "Swiggy"),
+      "WWW MAKEMYTRIP COM": (ShopType.travel, "MakeMyTrip"),
+      // Not these
+      "H M PATEL": (null, null),
+      "NACH CHAUDHARY": (null, null),
+      "GOOGLY SPORTS": (null, null),
+    };
+    payees.forEach((payee, expected) {
+      KnownShop? shop = findKnownShop(payee);
+      expect((shop?.type, shop?.name), expected, reason: payee);
+    });
+  });
+
+  test("investments and cash get a category of their own", () async {
+    AddedBankTransaction groww =
+        await add(pay("NACH-MUT-GROWW INVEST TECH P Kotak Bank", 5000, night));
+    expect(groww.category.name, "Investments");
+    expect(groww.transaction.name, "Groww");
+    AddedBankTransaction cash = await add(BankMessage(
+      sender: "VM-HDFCBK-S",
+      body: "Rs.2000 withdrawn from HDFC Bank Card x1234 at MG ROAD ATM on "
+          "2026-12-24. Avl bal Rs.5000",
+      date: night,
+    ));
+    expect(cash.category.name, "Cash");
+    expect(cash.transaction.name, "Cash Withdrawal");
+  });
+
+  test("refunds get their own category", () async {
+    BankMessage credit(String text, int ref) => BankMessage(
+        sender: "VM-HDFCBK-S",
+        body: "$text. UPI Ref 4335123400$ref",
+        date: night);
+    await add(pay("SWIGGY", 240, night));
+    AddedBankTransaction refund = await add(
+        credit("Refund of Rs.240 credited to A/c XX1234 from SWIGGY", 11));
+    expect(refund.category.name, "Refund");
+    expect(refund.category.income, isTrue);
+    expect(refund.transaction.name, "Swiggy refund");
+    expect(refund.transaction.amount, 240);
+    // A shop that sends money, although the bank doesn't say "refund"
+    AddedBankTransaction credited =
+        await add(credit("Rs.900 credited to A/c XX1234 from MYNTRA", 12));
+    expect(credited.category.categoryPk, refund.category.categoryPk);
+    AddedBankTransaction friend =
+        await add(credit("Rs.900 credited to A/c XX1234 from RAHUL K", 13));
+    expect(friend.category.name, isNot("Refund"));
+  });
+
+  test("the refund category is added once", () async {
+    Future<int> count() async => (await database.getAllCategories())
+        .where((category) => category.name == "Refund")
+        .length;
+    await addRefundCategoryOnce();
+    await addRefundCategoryOnce();
+    expect(await count(), 1);
+    await (database.delete(database.categories)
+          ..where((t) => t.name.equals("Refund")))
+        .go();
+    await addRefundCategoryOnce();
+    expect(await count(), 0);
+  });
+
+  test("payments that an older version didn't recognise are labelled",
+      () async {
+    AddedBankTransaction old = await add(pay("QXZ VBR", 700, night));
+    AddedBankTransaction unknown = await add(pay("SURESH KUMAR", 90, night));
+    expect(old.category.name, needsLabelCategoryName);
+    await database.createOrUpdateTransaction(
+        old.transaction.copyWith(note: "Bank message: HENNESNMAURITZ"));
+    await labelUnlabelled();
+    Transaction labelled =
+        await database.getTransactionFromPk(old.transaction.transactionPk);
+    expect(labelled.name, "H&M");
+    expect((await database.getCategoryInstance(labelled.categoryFk)).name,
+        "Shopping");
+    expect(labelled.amount, -700);
+    expect(
+        (await database.getTransactionFromPk(unknown.transaction.transactionPk))
+            .categoryFk,
+        unknown.transaction.categoryFk);
+  });
+
+  test("a label is remembered although the bank changes the number", () async {
+    await relabel(await add(pay("ZXQVBR9875011", 700, night)), "2");
+    AddedBankTransaction next = await add(pay("ZXQVBR1234567", 90, night));
+    expect(next.prediction?.reason, PredictionReason.payeeHistory);
+    expect(next.category.name, "Groceries");
+  });
+
+  Future<List<String?>> currencies() async =>
+      [for (var wallet in await database.getAllWallets()) wallet.currency];
+  Future<void> setCurrency(String currency) => database
+      .update(database.wallets)
+      .write(WalletsCompanion(currency: Value(currency)));
+
+  test("payments are in rupees although the app started in dollars", () async {
+    await setCurrency("usd");
+    AddedBankTransaction added = await add(pay("SWIGGY", 240, night));
+    expect(added.transaction.walletFk, "0");
+    expect(added.transaction.amount, -240);
+    expect(await currencies(), ["inr", "usd"]);
+  });
+
+  test("payments that were already added in dollars are corrected", () async {
+    await add(pay("SWIGGY", 240, night));
+    await setCurrency("usd");
+    await correctAccountCurrency();
+    expect(await currencies(), ["inr", "usd"]);
+    expect((await database.select(database.transactions).get()).single.amount,
+        -240);
+  });
+
+  test("an account really used in dollars is left alone", () async {
+    AddedBankTransaction own = await add(pay("SWIGGY", 240, night));
+    await database.createOrUpdateTransaction(
+        own.transaction.copyWith(note: "Lunch in New York"));
+    await setCurrency("usd");
+    await correctAccountCurrency();
+    expect(await currencies(), ["usd", "usd"]);
+    AddedBankTransaction added = await add(pay("ZOMATO", 90, night));
+    expect(await currencies(), ["usd", "usd", "inr"]);
+    expect(added.transaction.walletFk,
+        (await database.getAllWallets()).last.walletPk);
+    await add(pay("ZOMATO", 95, night));
+    expect((await currencies()).length, 3);
+  });
+
+  test("a top-up of Amazon Pay isn't taken for shopping", () async {
+    for (String payee in ["AMAZON PAY", "Amazon Pay India", "amazonpay@apl"])
+      expect((await add(pay(payee, 500, night))).category.name,
+          needsLabelCategoryName);
+    expect(findKnownShop("AMAZON")?.type, ShopType.shopping);
   });
 
   test("a payee is remembered after one label", () async {

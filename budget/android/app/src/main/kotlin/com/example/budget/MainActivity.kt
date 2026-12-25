@@ -48,6 +48,18 @@ class MainActivity: FlutterFragmentActivity() {
                 } catch (e: SecurityException) {
                     result.error("no_permission", e.message, null)
                 }
+                "isReadingNotifications" ->
+                    result.success(PaymentNotificationListener.isEnabled(this))
+                "setReadNotifications" -> {
+                    PaymentNotificationListener.setEnabled(this, call.arguments as Boolean)
+                    result.success(null)
+                }
+                "hasNotificationAccess" ->
+                    result.success(PaymentNotificationListener.hasAccess(this))
+                "openNotificationAccess" -> {
+                    PaymentNotificationListener.openAccessSettings(this)
+                    result.success(null)
+                }
                 "findPlace" -> BankMessages.findPlace(this, result)
                 "requestLocation" -> requestLocation(result)
                 "locationAccess" -> result.success(locationAccess())

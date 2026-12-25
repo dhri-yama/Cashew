@@ -32,6 +32,8 @@ class _BankMessagesPageState extends State<BankMessagesPage>
   bool locationDenied = false;
   String locationAccess = "always";
   bool batteryUnrestricted = true;
+  bool readNotifications = false;
+  bool notificationAccess = false;
 
   @override
   void initState() {
@@ -55,10 +57,14 @@ class _BankMessagesPageState extends State<BankMessagesPage>
   Future<void> checkAccess() async {
     String access = await getLocationAccess();
     bool unrestricted = await isBatteryUnrestricted();
+    bool reading = await isReadingNotifications();
+    bool canReadNotifications = await hasNotificationAccess();
     if (mounted)
       setState(() {
         locationAccess = access;
         batteryUnrestricted = unrestricted;
+        readNotifications = reading;
+        notificationAccess = canReadNotifications;
         if (access != "none") locationDenied = false;
       });
   }
@@ -77,6 +83,13 @@ class _BankMessagesPageState extends State<BankMessagesPage>
         locationAccess = access;
       });
     return access != "none";
+  }
+
+  Future<bool> setUseNotifications(bool value) async {
+    await setReadNotifications(value);
+    if (mounted) setState(() => readNotifications = value);
+    if (value && !notificationAccess) await openNotificationAccess();
+    return true;
   }
 
   Future<void> forgetSavedPlaces() async {
@@ -155,6 +168,18 @@ class _BankMessagesPageState extends State<BankMessagesPage>
           ),
         if (enabled)
           SettingsContainerSwitch(
+            title: "Ask about orders without a payment",
+            description:
+                "When a shop's message confirms an order but the bank's message is missing, such as when you paid from a wallet",
+            initialValue: appStateSettings["bankMessagesOrders"] != false,
+            onSwitched: (value) => updateSettings("bankMessagesOrders", value,
+                updateGlobalState: false),
+            icon: outlined
+                ? Icons.shopping_bag_outlined
+                : Icons.shopping_bag_rounded,
+          ),
+        if (enabled)
+          SettingsContainerSwitch(
             title: "Use location",
             description:
                 "Remembers where you paid, to guess the category at a spot you've paid at before. Kept on this phone only.",
@@ -189,6 +214,23 @@ class _BankMessagesPageState extends State<BankMessagesPage>
             description: "Your transactions stay",
             icon: outlined ? Icons.delete_outlined : Icons.delete_rounded,
             onTap: forgetSavedPlaces,
+          ),
+        if (enabled)
+          SettingsContainerSwitch(
+            title: "Read notifications for transactions",
+            initialValue: readNotifications,
+            onSwitched: setUseNotifications,
+            icon: outlined
+                ? Icons.notifications_outlined
+                : Icons.notifications_rounded,
+          ),
+        if (enabled && readNotifications && !notificationAccess)
+          SettingsContainer(
+            title: "Allow notification access",
+            description:
+                "Tap and turn it on for Kishmish. Android then shows it all notifications, but it only reads those of payment apps. If it can't be turned on, open Kishmish's app info and choose \"Allow restricted settings\" from the menu in the top corner.",
+            icon: outlined ? Icons.lock_outlined : Icons.lock_rounded,
+            onTap: openNotificationAccess,
           ),
         SettingsContainer(
           title: "Check how messages are read",
@@ -291,7 +333,10 @@ class BankMessagePreviewEntry extends StatelessWidget {
               ),
               SizedBox(height: 2),
               TextFont(
-                text: message.sender + ", " + getWordedDateShort(message.date),
+                text:
+                    message.sender.replaceFirst("app:", "Notification from ") +
+                        ", " +
+                        getWordedDateShort(message.date),
                 fontSize: 13,
                 textColor: getColor(context, "textLight"),
               ),

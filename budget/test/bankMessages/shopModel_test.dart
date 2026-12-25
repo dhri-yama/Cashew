@@ -79,6 +79,31 @@ void main() {
       }
   });
 
+  test("recognises brands with a common name only as a whole", () {
+    String? nameOf(String payee) => findKnownShop(payee)?.name;
+    expect(nameOf("WOODLAND"), "Woodland");
+    expect(nameOf("WOODLAND NOIDA"), "Woodland");
+    expect(nameOf("ZARA INDIA PVT LTD"), "Zara");
+    expect(nameOf("VANS STORE 1204 NEW DELHI"), "Vans");
+    expect(nameOf("LIC"), "LIC");
+    for (String payee in ["WOODLAND HEIGHTS", "MOHAN MORE", "MAX MATHEW"])
+      expect(findKnownShop(payee), isNull, reason: payee);
+  });
+
+  test("recognises what small shops write, also misspelt", () {
+    for (var (payee, type) in [
+      ("SAI XEROX", ShopType.shopping),
+      ("BALAJI GERNAL STORE", ShopType.groceries),
+      ("GUPTA PAN CENTER", ShopType.groceries),
+      ("KISAN SEWA KENDRA", ShopType.transit),
+      ("GANESH NASHTA CENTRE", ShopType.dining),
+      ("HDFC ERGO GENERAL INS", ShopType.bills),
+      ("ST MARYS HIGH SCHOOL", ShopType.education),
+      ("UDEMY", ShopType.education),
+      ("LOOKS SALON AND ACADEMY", ShopType.beauty),
+    ]) expect(findKnownShop(payee)?.type, type, reason: payee);
+  });
+
   test("a name takes little time", () async {
     ShopModel model = await ShopModel.load();
     Stopwatch watch = Stopwatch()..start();

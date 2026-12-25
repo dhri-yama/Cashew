@@ -1,3 +1,5 @@
+import 'package:budget/struct/bankMessages/appPaymentParser.dart';
+
 // Turns a bank's SMS alert into a structured transaction.
 // Pure Dart with no Flutter or database dependencies, so it can be unit tested.
 
@@ -22,6 +24,7 @@ class ParsedBankMessage {
     required this.accountEnding,
     required this.date,
     this.isCashWithdrawal = false,
+    this.isRefund = false,
   });
 
   /// Always positive, see [isIncome] for the direction
@@ -36,6 +39,9 @@ class ParsedBankMessage {
   final String? accountEnding;
   final DateTime date;
   final bool isCashWithdrawal;
+
+  /// Money from an earlier payment that came back
+  final bool isRefund;
 }
 
 // Indian SMS headers look like "VM-HDFCBK-S". Banks not matched by the generic
@@ -108,7 +114,7 @@ final RegExp _cardBillPayment = RegExp(
 );
 
 final RegExp _outgoing = RegExp(
-  r"\b(?:debited|spent|sent|withdrawn|paid|deducted|purchase|(?:transaction|txn)(?=[^\n]{0,40}\bcard\b)|Dr\.?(?=\s+(?:from|by|for)))\b|\bDr\.",
+  r"\b(?:debited|debit(?= of\b)|spent|sent|withdrawn|paid|deducted|purchase|(?:transaction|txn)(?=[^\n]{0,40}\bcard\b)|Dr\.?(?=\s+(?:from|by|for)))\b|\bDr\.",
   caseSensitive: false,
 );
 final RegExp _incoming = RegExp(
@@ -116,28 +122,62 @@ final RegExp _incoming = RegExp(
   caseSensitive: false,
 );
 
+final RegExp _refund = RegExp(
+  r"\b(?:refund(?:ed)?|reversal|reversed|charge ?back)\b",
+  caseSensitive: false,
+);
+final RegExp _refundNotDone = RegExp(
+  r"\b(?:will|shall|would|may|to) (?:be |get )*(?:refunded|reversed|credited)\b|"
+  r"\bget (?:refunded|reversed)\b|\bif (?:any|debited|deducted|the amount|amount)\b|"
+  r"\b(?:refund|reversal)\b[^\n]{0,60}\b(?:initiated|requested|in process|pending|rejected|declined)\b|"
+  r"\b(?:within|in) \d+[^\n]{0,15}\b(?:days?|hours?|hrs)\b",
+  caseSensitive: false,
+);
+
+/// Whether money from an earlier payment has come back. "For a refund, call us"
+/// below a normal payment doesn't count.
+bool isCompletedRefund(String body) {
+  RegExpMatch? refund = _refund.firstMatch(body);
+  if (refund == null || _refundNotDone.hasMatch(body)) return false;
+  // "Rs 300 debited from A/c XX1234 on 24-12-26 has been reversed"
+  if (RegExp(
+    r"\b(?:has been|have been|is|was|been|stands)\s+(?:successfully\s+)?(?:reversed|refunded)\b",
+    caseSensitive: false,
+  ).hasMatch(body)) return true;
+  RegExpMatch? incoming = _incoming.firstMatch(body);
+  if (incoming == null) return false;
+  RegExpMatch? outgoing = _outgoing.firstMatch(body);
+  return outgoing == null ||
+      incoming.start < outgoing.start ||
+      refund.start < outgoing.start;
+}
+
 ParsedBankMessage? parseBankMessage(BankMessage message) {
+  if (isFromApp(message)) return parseAppPayment(message);
   if (senderHeader(message.sender) == null) return null;
   String body = message.body.replaceAll("\r", "").trim();
   if (!isKnownBank(message.sender) && !_ownAccountMoved.hasMatch(body))
     return null;
   if (_oneTimePassword.hasMatch(body)) return null;
-  if (_notCompleted.hasMatch(body)) return null;
-  if (_cardBillPayment.hasMatch(body) && !body.toLowerCase().contains("refund"))
-    return null;
+  bool isRefund = isCompletedRefund(body);
+  // "Credited towards reversal of failed UPI txn" did happen
+  if (!isRefund && _notCompleted.hasMatch(body)) return null;
+  if (!isRefund && _cardBillPayment.hasMatch(body)) return null;
 
   // Alerts often name both sides: "Acct XX1 debited for Rs 5; SHOP credited".
   // Whatever happened to the user's own account is mentioned first.
   RegExpMatch? outgoing = _outgoing.firstMatch(body);
   RegExpMatch? incoming = _incoming.firstMatch(body);
-  if (outgoing == null && incoming == null) return null;
-  bool isIncome =
-      outgoing == null || (incoming != null && incoming.start < outgoing.start);
+  if (outgoing == null && incoming == null && !isRefund) return null;
+  bool isIncome = isRefund ||
+      outgoing == null ||
+      (incoming != null && incoming.start < outgoing.start);
 
   double? amount = _parseAmount(body);
   if (amount == null || amount <= 0) return null;
 
   String? accountEnding = _firstGroup(body, [
+    r"\bbank\s+[xX*]+(\d{3,6})\b",
     r"\b(?:a/?c|acct|account|(?:one)?card)(?:\s*(?:no|number)\b\.?)?(?:\s*ending)?(?:\s+(?:with|in))?\s*[:.(]?\s*[xX*.]*\s*(\d{3,6})\b",
   ]);
   String? reference = _firstGroup(body, [
@@ -152,11 +192,12 @@ ParsedBankMessage? parseBankMessage(BankMessage message) {
   return ParsedBankMessage(
     amount: amount,
     isIncome: isIncome,
-    payee: isCashWithdrawal ? null : _parsePayee(body, isIncome),
+    payee: isCashWithdrawal ? null : _parsePayee(body, isIncome, isRefund),
     reference: reference,
     accountEnding: accountEnding,
     date: message.date,
     isCashWithdrawal: isCashWithdrawal,
+    isRefund: isRefund,
   );
 }
 
@@ -185,7 +226,7 @@ double? _parseAmount(String body) {
 const String _end =
     r"(?=\s*(?:\n|$|;|,|\(|\d{1,2}[-/]\d{1,2}[-/]\d{2,4}|\bon\b|\bvia\b|\bref|\bUPI\b|\bRRN\b|\bavl|\bavail|\bnot you|\bif not|\bthru\b|\bthrough\b|\btransaction\b|\bfrom your\b|\.\s|\.$|\.(?:ref|UPI|avl|not|bal)|-\s*SBI))";
 
-String? _parsePayee(String body, bool isIncome) {
+String? _parsePayee(String body, bool isIncome, bool isRefund) {
   const String name = r"([A-Za-z0-9][^\n;,(]{1,60}?)";
   String? payee;
   if (isIncome) {
@@ -195,9 +236,14 @@ String? _parsePayee(String body, bool isIncome) {
       r"\b(?:transfer|trf) from\s+" + name + _end,
       r"\bfrom\s+(?!a/?c\b|acct\b|account\b|your\b)" + name + _end,
       r"\bby\s+(?!Rs|INR|₹|\d|a/?c\b)" + name + _end,
+      if (isRefund)
+        r"\b(?:at|to)\s+(?!a/?c\b|acct\b|account\b|your\b|\d)" + name + _end,
     ]);
   } else {
     payee = _firstGroup(body, [
+      // Mandates: "Info: ACH D- LIC OF INDIA-LICPREM0098123"
+      r"\b((?:e-?)?(?:NACH|ACH|ECS)[\s\-/]+(?!debit\b|mandate\b)[^\n;,(]{2,60}?)" +
+          _end,
       r"\b(?:to|towards|at)\s+(?:VPA\s+)?([\w.\-]+@[A-Za-z][A-Za-z0-9]+)",
       r"\bUPI/(?:(?:P2[MAP]|DR|CR)/)?\d{9,}/([^/\n]+)",
       r";\s*" + name + r"\s+credited\b",

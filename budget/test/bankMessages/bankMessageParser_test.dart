@@ -24,6 +24,87 @@ void expectParsed(
 }
 
 void main() {
+  test("refunds", () {
+    for (var (body, amount, payee) in [
+      (
+        "Refund of Rs 499.00 for your cancelled order has been credited to your A/c XX1234. Ref 433512345678",
+        499.0,
+        null
+      ),
+      (
+        "Your a/c XX1234 is credited with Rs 500.00 towards reversal of failed UPI txn Ref 433512345678 -SBI",
+        500.0,
+        null
+      ),
+      (
+        "Rs 300.00 debited from your A/c XX1234 on 24-12-26 has been reversed. Ref 433512345678-SBI",
+        300.0,
+        null
+      ),
+      (
+        "ICICI Bank: Refund of INR 899.00 credited to Credit Card XX1234 by FLIPKART.",
+        899.0,
+        "FLIPKART"
+      ),
+      (
+        "Refund of Rs 300.00 credited to your HDFC Bank Credit Card XX1234 from AMAZON on 24-Dec-26",
+        300.0,
+        "AMAZON"
+      ),
+      (
+        "Rs.240.00 refunded to your A/c XX1234 by SWIGGY on 24-12-26. UPI Ref 433512345678",
+        240.0,
+        "SWIGGY"
+      ),
+    ]) {
+      ParsedBankMessage? parsed = parse(body);
+      expect(parsed, isNotNull, reason: body);
+      expect((parsed!.amount, parsed.payee), (amount, payee), reason: body);
+      expect((parsed.isRefund, parsed.isIncome), (true, true), reason: body);
+    }
+  });
+
+  test("not refunds", () {
+    for (String body in [
+      "UPI txn of Rs 240 from A/c XX1234 failed. Amount if debited will be refunded in 3 days. Ref 433512345678",
+      "Refund of Rs 240 to your A/c XX1234 has been initiated. Ref 433512345678",
+      "Refund of Rs 240 will be credited to A/c XX1234 within 5 days. Ref 433512345678",
+    ]) expect(parse(body), isNull, reason: body);
+    for (String body in [
+      "Rs 240 debited from A/c XX1234 on 24-12-26 to SWIGGY. Ref 433512345678. For refund or dispute call 1800",
+      "ICICI Bank Acct XX1234 debited for Rs 240 on 24-Dec-26; SWIGGY credited. UPI:433512345678. For reversal call 1800.",
+    ]) {
+      ParsedBankMessage? parsed = parse(body);
+      expect((parsed!.isRefund, parsed.isIncome), (false, false), reason: body);
+    }
+    expect(
+        parse("A/c XX1234 credited with Rs 500 from RAHUL K. Ref 433512345678")!
+            .isRefund,
+        isFalse);
+  });
+
+  test("mandates", () {
+    for (var (body, payee) in [
+      (
+        "UPDATE: INR 28,000.00 debited from HDFC Bank XX1234 on 09-DEC-26. Info: ACH D- Indian Clearing Corp-YAU8IM34JQUQ. Avl bal:INR 2,35,448.04",
+        "ACH D- Indian Clearing Corp-YAU8IM34JQUQ"
+      ),
+      (
+        "INR 28,000.00 debited\nA/c no. XX1234\n17-12-26, 09:41:12\nACH-DR-LIC OF INDIA-LICPREM0098123\nNot you? SMS BLOCK 1234 to +919951860002\nAxis Bank",
+        "ACH-DR-LIC OF INDIA-LICPREM0098123"
+      ),
+      (
+        "NACH Debit of Rs 28,000.00 from A/c XX1234 towards HDFC BANK LOAN on 05-12-2026 is successful.",
+        "HDFC BANK LOAN"
+      ),
+    ]) {
+      ParsedBankMessage? parsed = parse(body);
+      expect(parsed?.payee, payee, reason: body);
+      expect(parsed!.amount, 28000);
+      expect(parsed.isIncome, false);
+    }
+  });
+
   test("payments", () {
     expectParsed(
         "Sent Rs.240.00\nFrom HDFC Bank A/C *1234\nTo SWIGGY\nOn 24/12/26\nRef 433512345678\nNot You?\nCall 18002586161/SMS BLOCK UPI to 7308080808",
