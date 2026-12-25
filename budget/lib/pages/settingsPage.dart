@@ -1,3 +1,4 @@
+import 'package:budget/pages/bankMessagesPage.dart';
 import 'package:budget/colors.dart';
 import 'package:budget/database/tables.dart' hide AppSettings;
 import 'package:budget/pages/aboutPage.dart';
@@ -576,6 +577,16 @@ class SettingsPageContent extends StatelessWidget {
                 icon: appStateSettings["outlinedIcons"]
                     ? Icons.mark_email_unread_outlined
                     : Icons.mark_email_unread_rounded,
+              )
+            : SizedBox.shrink(),
+
+        getPlatform(ignoreEmulation: true) == PlatformOS.isAndroid
+            ? SettingsContainerOpenPage(
+                title: "Bank Messages",
+                openPage: BankMessagesPage(),
+                icon: appStateSettings["outlinedIcons"]
+                    ? Icons.sms_outlined
+                    : Icons.sms_rounded,
               )
             : SizedBox.shrink(),
 

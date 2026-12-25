@@ -5,6 +5,7 @@ import 'package:budget/database/tables.dart';
 import 'package:budget/pages/addEmailTemplate.dart';
 import 'package:budget/pages/addTransactionPage.dart';
 import 'package:budget/pages/editCategoriesPage.dart';
+import 'package:budget/struct/bankMessages/bankMessageService.dart';
 import 'package:budget/struct/databaseGlobal.dart';
 import 'package:budget/struct/settings.dart';
 import 'package:budget/widgets/accountAndBackup.dart';
@@ -79,6 +80,7 @@ class _InitializeNotificationServiceState
     super.initState();
     Future.delayed(Duration.zero, () async {
       initNotificationScanning();
+      initBankMessages();
     });
   }
 

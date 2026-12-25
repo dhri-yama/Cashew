@@ -1,3 +1,4 @@
+import 'package:budget/struct/bankMessages/bankMessageService.dart';
 import 'package:budget/functions.dart';
 import 'package:budget/pages/accountsPage.dart';
 import 'package:budget/pages/autoTransactionsPageEmail.dart';
@@ -150,6 +151,7 @@ class App extends StatelessWidget {
           updateGlobalAppLifecycleState: true,
           onAppResume: () async {
             await setHighRefreshRate();
+            await scanMissedBankMessages();
           },
           child: InitializeBiometrics(
             child: InitializeNotificationService(
