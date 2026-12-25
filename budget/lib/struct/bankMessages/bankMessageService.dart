@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:isolate';
 import 'dart:ui';
 
@@ -15,6 +16,7 @@ import 'package:drift/drift.dart' hide Column;
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 // Adds transactions from the bank's SMS alerts and labels them.
@@ -87,6 +89,32 @@ Future<void> disableBankMessages() async {
   await _channel.invokeMethod("setEnabled", false);
   await updateSettings("bankMessages", false, updateGlobalState: false);
 }
+
+/// "always", "whileOpen" or "none". Only "always" works while the app is closed.
+Future<String> getLocationAccess() async =>
+    await _channel.invokeMethod<String>("locationAccess") ?? "none";
+
+/// Returns the access that Android gave
+Future<String> enablePaymentPlaces() async {
+  String access =
+      await _channel.invokeMethod<String>("requestLocation") ?? "none";
+  if (access == "none") return access;
+  await _channel.invokeMethod("setUseLocation", true);
+  await updateSettings("bankMessagesLocation", true, updateGlobalState: false);
+  return access;
+}
+
+Future<void> disablePaymentPlaces() async {
+  await _channel.invokeMethod("setUseLocation", false);
+  await updateSettings("bankMessagesLocation", false, updateGlobalState: false);
+}
+
+/// Without this, Android may refuse to look up the location in the background
+Future<bool> isBatteryUnrestricted() async =>
+    await _channel.invokeMethod<bool>("isBatteryUnrestricted") ?? true;
+
+Future<void> requestBatteryUnrestricted() =>
+    _channel.invokeMethod("requestBatteryUnrestricted");
 
 Future<void> scanMissedBankMessages() async {
   if (!bankMessagesEnabled) return;
@@ -219,8 +247,13 @@ Future<AddedBankTransaction?> _addFromBankMessage(BankMessage message) async {
   String? payee = parsed.isCashWithdrawal ? "Cash withdrawal" : parsed.payee;
   KnownShop? shop = payee == null ? null : findKnownShop(payee);
 
+  // A brand is recognised by its name, and is often paid online from anywhere
+  Place? place = parsed.isIncome || shop?.name != null
+      ? null
+      : await _findPlace(message.date);
+
   CategoryPrediction? prediction =
-      await _predict(parsed, payee, shop, categories, categoriesByPk);
+      await _predict(parsed, payee, shop, place, categories, categoriesByPk);
   TransactionCategory category = categoriesByPk[prediction?.label.categoryPk] ??
       await _fallbackCategory(categories, isIncome: parsed.isIncome);
 
@@ -252,6 +285,7 @@ Future<AddedBankTransaction?> _addFromBankMessage(BankMessage message) async {
 
   await _markSeen(message, parsed);
   await _rememberAutomaticLabel(transaction);
+  if (place != null) await _rememberPlace(transaction, place);
   return AddedBankTransaction(
     transaction: transaction,
     payee: payee,
@@ -264,6 +298,7 @@ Future<CategoryPrediction?> _predict(
   ParsedBankMessage parsed,
   String? payee,
   KnownShop? shop,
+  Place? place,
   List<TransactionCategory> categories,
   Map<String, TransactionCategory> categoriesByPk,
 ) async {
@@ -280,6 +315,7 @@ Future<CategoryPrediction?> _predict(
       isIncome: parsed.isIncome,
       date: parsed.date,
       history: history,
+      place: place,
     );
     if (fromPayee != null) return fromPayee;
 
@@ -321,12 +357,20 @@ Future<CategoryPrediction?> _predict(
   }
 
   if (parsed.isCashWithdrawal) return null;
-  return predictFromHabit(
-    amount: parsed.amount,
-    isIncome: parsed.isIncome,
-    date: parsed.date,
-    history: history,
-  );
+  return predictFromPlace(
+        amount: parsed.amount,
+        isIncome: parsed.isIncome,
+        date: parsed.date,
+        history: history,
+        place: place,
+      ) ??
+      predictFromHabit(
+        amount: parsed.amount,
+        isIncome: parsed.isIncome,
+        date: parsed.date,
+        history: history,
+        place: place,
+      );
 }
 
 Future<List<LabelledPayment>> _loadHistory(
@@ -337,6 +381,7 @@ Future<List<LabelledPayment>> _loadHistory(
         ..limit(2000))
       .get();
   Map<String, dynamic> automatic = _automaticLabels();
+  Map<String, dynamic> places = await _loadPlaces();
   return [
     for (Transaction transaction in past)
       if (categoriesByPk[transaction.categoryFk] != null &&
@@ -352,6 +397,7 @@ Future<List<LabelledPayment>> _loadHistory(
           date: transaction.dateCreated,
           chosenByUser: automatic[transaction.transactionPk] !=
               _labelFingerprint(transaction),
+          place: _decodePlace(places[transaction.transactionPk]),
         )
   ];
 }
@@ -456,6 +502,68 @@ Future<void> _rememberAutomaticLabel(Transaction transaction) async {
       _automaticKey, json.encode(Map.fromEntries(labels)));
 }
 
+// ---- Where payments were made ----
+
+/// Kept in a file of its own, which backup_rules.xml and
+/// data_extraction_rules.xml leave out of Android's backups. It is not part of
+/// the app's database, so exports and Drive backups don't have it either.
+Future<File> _placesFile() async =>
+    File((await getApplicationSupportDirectory()).path +
+        "/bank_message_places.json");
+
+Future<Map<String, dynamic>> _loadPlaces() async {
+  try {
+    File file = await _placesFile();
+    if (await file.exists()) return json.decode(await file.readAsString());
+  } catch (e) {
+    print("Could not read places: " + e.toString());
+  }
+  return {};
+}
+
+Future<void> _rememberPlace(Transaction transaction, Place place) async {
+  try {
+    List<MapEntry<String, dynamic>> places = [
+      ...(await _loadPlaces()).entries,
+      MapEntry(transaction.transactionPk, [place.latitude, place.longitude]),
+    ];
+    if (places.length > 2000) places = places.sublist(places.length - 2000);
+    // Replaced in one step, so that an interruption can't leave half a file
+    File file = await _placesFile();
+    File next = File(file.path + ".new");
+    await next.writeAsString(json.encode(Map.fromEntries(places)), flush: true);
+    await next.rename(file.path);
+  } catch (e) {
+    print("Could not save place: " + e.toString());
+  }
+}
+
+Future<void> forgetPlaces() async {
+  File file = await _placesFile();
+  if (await file.exists()) await file.delete();
+}
+
+Place? _decodePlace(dynamic place) => place is List && place.length == 2
+    ? Place((place[0] as num).toDouble(), (place[1] as num).toDouble())
+    : null;
+
+/// Where the phone is, if the message came just now. For older messages the
+/// user may have moved on.
+Future<Place?> _findPlace(DateTime messageDate) async {
+  if (appStateSettings["bankMessagesLocation"] != true) return null;
+  if (DateTime.now().difference(messageDate).abs() > Duration(minutes: 3))
+    return null;
+  try {
+    dynamic found = await _channel
+        .invokeMethod("findPlace")
+        .timeout(Duration(seconds: 20), onTimeout: () => null);
+    return found == null ? null : Place(found["latitude"], found["longitude"]);
+  } catch (e) {
+    print("Could not find place: " + e.toString());
+    return null;
+  }
+}
+
 // ---- Notification ----
 
 String _formatRupees(double value) =>
@@ -490,6 +598,7 @@ String describeParsedBankMessage(ParsedBankMessage parsed) {
     PredictionReason.payeeHistory => "Labelled like your earlier payments.",
     PredictionReason.savedTitle => "Matches a title you use.",
     PredictionReason.knownShop => "Recognised the shop.",
+    PredictionReason.place => "A guess: you've paid for this here before.",
     PredictionReason.habit =>
       "A guess: you often pay about this much for this at this time.",
     null => "",
@@ -561,12 +670,15 @@ Future<List<TransactionCategory>> suggestCategories(Transaction transaction,
       category.categoryPk: category
   };
   Map<String, double> scores = {};
+  Place? place = _decodePlace((await _loadPlaces())[transaction.transactionPk]);
   for (LabelledPayment past in await _loadHistory(categoriesByPk)) {
     if (past.isIncome != transaction.income) continue;
     String pk = past.label.subCategoryPk ?? past.label.categoryPk;
     scores[pk] = (scores[pk] ?? 0) +
         similarity(past,
-            amount: transaction.amount.abs(), date: transaction.dateCreated);
+            amount: transaction.amount.abs(),
+            date: transaction.dateCreated,
+            place: place);
   }
   List<TransactionCategory> options = categories
       .where((category) =>

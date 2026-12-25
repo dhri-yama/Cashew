@@ -22,10 +22,69 @@ class BankMessagesPage extends StatefulWidget {
   State<BankMessagesPage> createState() => _BankMessagesPageState();
 }
 
-class _BankMessagesPageState extends State<BankMessagesPage> {
+class _BankMessagesPageState extends State<BankMessagesPage>
+    with WidgetsBindingObserver {
   bool enabled = appStateSettings["bankMessages"] == true;
   bool permissionDenied = false;
   bool scanning = false;
+  bool useLocation = appStateSettings["bankMessagesLocation"] == true;
+  bool locationDenied = false;
+  String locationAccess = "always";
+  bool batteryUnrestricted = true;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    checkAccess();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  // The user may come back from Android's settings
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) checkAccess();
+  }
+
+  Future<void> checkAccess() async {
+    String access = await getLocationAccess();
+    bool unrestricted = await isBatteryUnrestricted();
+    if (mounted)
+      setState(() {
+        locationAccess = access;
+        batteryUnrestricted = unrestricted;
+        if (access != "none") locationDenied = false;
+      });
+  }
+
+  Future<bool> setUseLocation(bool value) async {
+    if (!value) {
+      await disablePaymentPlaces();
+      if (mounted) setState(() => useLocation = false);
+      return true;
+    }
+    String access = await enablePaymentPlaces();
+    if (mounted)
+      setState(() {
+        useLocation = access != "none";
+        locationDenied = access == "none";
+        locationAccess = access;
+      });
+    return access != "none";
+  }
+
+  Future<void> forgetSavedPlaces() async {
+    await forgetPlaces();
+    openSnackbar(SnackbarMessage(
+      title: "Saved places deleted",
+      icon: Icons.location_off_rounded,
+    ));
+  }
 
   Future<bool> setEnabled(bool value) async {
     if (value) {
@@ -106,6 +165,43 @@ class _BankMessagesPageState extends State<BankMessagesPage> {
                 "Android blocked it. Tap to open the app's settings, then choose Permissions, SMS. If SMS can't be selected, first choose \"Allow restricted settings\" from the menu in the top corner.",
             icon: outlined ? Icons.lock_outlined : Icons.lock_rounded,
             onTap: () => AppSettings.openAppSettings(),
+          ),
+        if (enabled)
+          SettingsContainerSwitch(
+            title: "Use location",
+            description:
+                "Remembers where you paid, to guess the category at a spot you've paid at before. Kept on this phone only.",
+            initialValue: useLocation,
+            onSwitched: setUseLocation,
+            icon: outlined
+                ? Icons.location_on_outlined
+                : Icons.location_on_rounded,
+          ),
+        if (enabled &&
+            (locationDenied || (useLocation && locationAccess != "always")))
+          SettingsContainer(
+            title: "Allow location all the time",
+            description:
+                "Messages usually arrive while the app is closed. Tap to open the app's settings, then choose Permissions, Location, \"Allow all the time\", and keep precise location on.",
+            icon: outlined ? Icons.lock_outlined : Icons.lock_rounded,
+            onTap: () => AppSettings.openAppSettings(),
+          ),
+        if (enabled && useLocation && !batteryUnrestricted)
+          SettingsContainer(
+            title: "Allow background use",
+            description:
+                "Otherwise Android's battery saving may block the location while the app is closed",
+            icon: outlined
+                ? Icons.battery_alert_outlined
+                : Icons.battery_alert_rounded,
+            onTap: requestBatteryUnrestricted,
+          ),
+        if (enabled && useLocation)
+          SettingsContainer(
+            title: "Delete saved places",
+            description: "Your transactions stay",
+            icon: outlined ? Icons.delete_outlined : Icons.delete_rounded,
+            onTap: forgetSavedPlaces,
           ),
         SettingsContainer(
           title: "Check how messages are read",

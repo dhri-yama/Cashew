@@ -34,6 +34,18 @@ object BankMessages {
     fun setEnabled(context: Context, enabled: Boolean) =
         preferences(context).edit().putBoolean("enabled", enabled).apply()
 
+    /** Answers with null if the location isn't known */
+    fun findPlace(context: Context, result: MethodChannel.Result) =
+        PlaceFinder.find(context) { location ->
+            result.success(location?.let {
+                mapOf(
+                    "latitude" to it.latitude,
+                    "longitude" to it.longitude,
+                    "accuracy" to it.accuracy.toDouble()
+                )
+            })
+        }
+
     fun readInbox(context: Context, since: Long): List<Map<String, Any?>> {
         val messages = mutableListOf<Map<String, Any?>>()
         context.contentResolver.query(
@@ -71,6 +83,7 @@ class BankMessageReceiver : BroadcastReceiver() {
             .groupBy { it.originatingAddress ?: "" }
             .forEach { (sender, parts) ->
                 val body = parts.joinToString("") { it.messageBody ?: "" }
+                if (PlaceFinder.mayBePayment(sender, body)) PlaceFinder.startEarly(context)
                 val appChannel = BankMessages.appChannel
                 if (appChannel != null) {
                     appChannel.invokeMethod(
@@ -132,6 +145,7 @@ class BankMessageJob : JobService() {
                             "date" to it.extras.getLong("date")
                         )
                     })
+                    "findPlace" -> BankMessages.findPlace(this, result)
                     "backgroundDone" -> {
                         result.success(null)
                         val failed = call.arguments == false

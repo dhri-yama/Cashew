@@ -18,6 +18,29 @@ class CategoryLabel {
   int get hashCode => Object.hash(categoryPk, subCategoryPk);
 }
 
+class Place {
+  const Place(this.latitude, this.longitude);
+  final double latitude;
+  final double longitude;
+
+  double metersTo(Place other) {
+    const double metersPerDegree = 111320;
+    double north = (latitude - other.latitude) * metersPerDegree;
+    double east = (longitude - other.longitude) *
+        metersPerDegree *
+        cos(latitude * pi / 180);
+    return sqrt(north * north + east * east);
+  }
+}
+
+/// Phones are off by tens of meters, so this can't tell neighbours apart
+const double _samePlaceMeters = 100;
+const double _elsewhereMeters = 400;
+
+/// Null if either place isn't known
+bool? _isNear(Place? a, Place? b) =>
+    a == null || b == null ? null : a.metersTo(b) <= _samePlaceMeters;
+
 /// A transaction that is already saved, with the label it has now
 class LabelledPayment {
   const LabelledPayment({
@@ -28,6 +51,7 @@ class LabelledPayment {
     required this.isIncome,
     required this.date,
     this.chosenByUser = true,
+    this.place,
   });
 
   final String? payee;
@@ -40,9 +64,12 @@ class LabelledPayment {
   /// False if this label was picked automatically and never changed. These count
   /// for less, otherwise a wrong guess would keep confirming itself.
   final bool chosenByUser;
+
+  /// Where the payment was made, if known
+  final Place? place;
 }
 
-enum PredictionReason { payeeHistory, savedTitle, knownShop, habit }
+enum PredictionReason { payeeHistory, savedTitle, knownShop, place, habit }
 
 class CategoryPrediction {
   const CategoryPrediction({
@@ -78,12 +105,13 @@ double hoursApart(DateTime a, DateTime b) {
 double _amountRatio(double a, double b) =>
     a <= 0 || b <= 0 ? double.infinity : max(a, b) / min(a, b);
 
-/// How alike two payments are in time of day and amount, from 0.14 to 1
+/// How alike two payments are in time of day, amount and, if known, place
 double similarity(LabelledPayment past,
-    {required double amount, required DateTime date}) {
+    {required double amount, required DateTime date, Place? place}) {
   double time = exp(-pow(hoursApart(date, past.date) / 2, 2));
   double size = exp(-pow(log(_amountRatio(amount, past.amount)) / 0.5, 2));
-  return (0.35 + 0.65 * time) * (0.4 + 0.6 * size);
+  double where = _isNear(past.place, place) == false ? 0.4 : 1;
+  return (0.35 + 0.65 * time) * (0.4 + 0.6 * size) * where;
 }
 
 /// What the user calls payments to this same payee. If one shop has several
@@ -94,6 +122,7 @@ CategoryPrediction? predictFromPayee({
   required bool isIncome,
   required DateTime date,
   required List<LabelledPayment> history,
+  Place? place,
 }) {
   String key = payeeKey(payee);
   if (key.isEmpty) return null;
@@ -103,14 +132,53 @@ CategoryPrediction? predictFromPayee({
     if (past.payee == null || past.isIncome != isIncome) continue;
     if (payeeKey(past.payee!) != key) continue;
 
-    double days = max(0, date.difference(past.date).inHours / 24);
-    double recency = pow(0.5, days / 90).toDouble();
-    weights[past] = recency *
-        similarity(past, amount: amount, date: date) *
-        (past.chosenByUser ? _userWeight : _automaticWeight);
+    weights[past] = _weight(past, amount: amount, date: date, place: place);
   }
   return _heaviest(weights, PredictionReason.payeeHistory);
 }
+
+double _weight(LabelledPayment past,
+    {required double amount, required DateTime date, Place? place}) {
+  double days = max(0, date.difference(past.date).inHours / 24);
+  double recency = pow(0.5, days / 90).toDouble();
+  return recency *
+      similarity(past, amount: amount, date: date, place: place) *
+      (past.chosenByUser ? _userWeight : _automaticWeight);
+}
+
+/// For a payee that was never seen, at a spot where the user paid before: the
+/// same tea stall with a new QR code. Needs two days that agree, because a spot
+/// can also be home or a mall.
+CategoryPrediction? predictFromPlace({
+  required double amount,
+  required bool isIncome,
+  required DateTime date,
+  required List<LabelledPayment> history,
+  required Place? place,
+}) {
+  if (isIncome || place == null) return null;
+  Map<LabelledPayment, double> weights = {};
+  for (LabelledPayment past in history) {
+    if (past.isIncome || _isNear(past.place, place) != true) continue;
+    if (_amountRatio(amount, past.amount) > 2.5) continue;
+    weights[past] = _weight(past, amount: amount, date: date, place: place);
+  }
+  CategoryPrediction? prediction = _heaviest(weights, PredictionReason.place);
+  if (prediction == null || prediction.confidence < 0.7) return null;
+  if (_daysWith(prediction.label, weights.keys) < 2) return null;
+  return prediction;
+}
+
+/// Payments just after midnight belong to the evening before
+int _daysWith(CategoryLabel label, Iterable<LabelledPayment> payments) => {
+      for (LabelledPayment past in payments)
+        if (past.label == label)
+          past.date
+              .subtract(const Duration(hours: 5))
+              .toString()
+              .split(" ")
+              .first
+    }.length;
 
 /// For a payee that was never seen: a small, regular purchase at a regular time
 /// (tea at midnight) is recognised even if the money goes to another UPI ID.
@@ -119,24 +187,23 @@ CategoryPrediction? predictFromHabit({
   required bool isIncome,
   required DateTime date,
   required List<LabelledPayment> history,
+  Place? place,
 }) {
   if (isIncome) return null;
   Map<LabelledPayment, double> weights = {};
-  Map<CategoryLabel, Set<String>> days = {};
   for (LabelledPayment past in history) {
     if (past.isIncome || date.difference(past.date).inDays.abs() > 60) continue;
     if (hoursApart(date, past.date) > 1.5) continue;
     if (_amountRatio(amount, past.amount) > 1.4) continue;
+    // The usual tea break doesn't happen across town
+    if (place != null &&
+        past.place != null &&
+        place.metersTo(past.place!) > _elsewhereMeters) continue;
     weights[past] = 1;
-    // Payments just after midnight belong to the evening before
-    DateTime day = past.date.subtract(const Duration(hours: 5));
-    days
-        .putIfAbsent(past.label, () => {})
-        .add("${day.year}-${day.month}-${day.day}");
   }
   CategoryPrediction? prediction = _heaviest(weights, PredictionReason.habit);
   if (prediction == null || prediction.confidence < 0.7) return null;
-  if (days[prediction.label]!.length < 4) return null;
+  if (_daysWith(prediction.label, weights.keys) < 4) return null;
   return prediction;
 }
 
