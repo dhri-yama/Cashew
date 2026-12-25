@@ -1,5 +1,7 @@
 import 'dart:math';
 
+import 'package:budget/struct/bankMessages/knownShops.dart' show cleanPayee;
+
 // Decides which category a bank transaction belongs to, from what the user
 // labelled before. Pure Dart, no Flutter or database dependencies.
 
@@ -100,7 +102,14 @@ const double _automaticWeight = 0.25;
 String payeeKey(String payee) {
   String key = payee.toLowerCase().trim();
   if (key.contains("@")) return key;
-  return key.replaceAll(RegExp(r"[^\p{L}\p{N}]+", unicode: true), " ").trim();
+  key = cleanPayee(key)
+      .replaceAll(RegExp(r"[^\p{L}\p{N}]+", unicode: true), " ")
+      .trim();
+  // Some banks add a number that differs each time: "MAKEMYTR9875011"
+  String withoutNumber = key.replaceAll(RegExp(r"\d{4,}"), " ").trim();
+  return RegExp(r"\p{L}{4}", unicode: true).hasMatch(withoutNumber)
+      ? withoutNumber.replaceAll(RegExp(r"\s+"), " ")
+      : key;
 }
 
 double hoursApart(DateTime a, DateTime b) {

@@ -469,7 +469,6 @@ Future<CategoryPrediction?> _predict(
     );
   }
 
-  if (parsed.isCashWithdrawal) return null;
   if (payee != null && shop == null && !parsed.isIncome) {
     if (await _guessFromName(payee) case (ShopType type, double confidence))
       return CategoryPrediction(
@@ -497,7 +496,7 @@ Future<CategoryPrediction?> _predict(
 
 Future<(ShopType, double)?> _guessFromName(String payee) async {
   try {
-    return (await ShopModel.load()).guess(payee);
+    return (await ShopModel.load()).guess(cleanPayee(payee));
   } catch (e) {
     print("Could not use the shop model: " + e.toString());
     return null;
@@ -543,7 +542,7 @@ String? _payeeFromNote(String note) {
 String? _readablePayee(String? payee) {
   if (payee == null) return null;
   if (payee.contains("@")) return payee;
-  return payee.toLowerCase().capitalizeFirstofEach;
+  return cleanPayee(payee).toLowerCase().capitalizeFirstofEach;
 }
 
 Future<TransactionCategory> _fallbackCategory(

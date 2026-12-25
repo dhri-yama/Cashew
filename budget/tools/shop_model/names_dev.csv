@@ -1,12 +1,12 @@
 payee,type,kind
-IIFL FINANCE,other,brand
-MUTHOOT FINANCE LTD,other,brand
-GROWW INVEST TECH PVT LTD,other,brand
+IIFL FINANCE,bills,brand
+MUTHOOT FINANCE LTD,bills,brand
+GROWW INVEST TECH PVT LTD,investments,brand
 SBI CARDS AND PAYMENT,other,brand
-BAJAJ FINANCE LTD,other,brand
-TATA AIA LIFE,other,brand
+BAJAJ FINANCE LTD,bills,brand
+TATA AIA LIFE,bills,brand
 AAKASH EDUCATIONAL SERVIC,other,brand
-STAR HEALTH AND ALLIED INS,other,brand
+STAR HEALTH AND ALLIED INS,bills,brand
 neha.kulkarni23@okhdfcbank,other,local
 DELHI UNIVERSITY EXAM FEE,other,local
 PAYTMQR281005050101@PAYTM,other,local

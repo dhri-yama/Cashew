@@ -132,6 +132,71 @@ void main() {
     expect(findKnownShop("MAKEMYTR9875011")!.type, ShopType.travel);
   });
 
+  test("real payees that were missed", () async {
+    const Map<String, (ShopType?, String?)> payees = {
+      // From Dhri's phone
+      "NACH-MUT-GROWW INVEST TECH P Kotak Bank.": (
+        ShopType.investments,
+        "Groww"
+      ),
+      "Google": (ShopType.entertainment, "Google"),
+      "HENNESNMAURITZ": (ShopType.shopping, "H&M"),
+      "Cash withdrawal": (ShopType.cash, null),
+      // The same kinds
+      "NACH-MUT-HDFC AMC LTD Kotak Bank": (ShopType.investments, null),
+      "NACH-MUT-UNKNOWN NAME": (ShopType.investments, null),
+      "ACH D- Indian Clearing Corp-YAU8IM34JQUQ": (
+        ShopType.investments,
+        "Indian Clearing Corporation"
+      ),
+      "ZERODHA BROKING LTD": (ShopType.investments, "Zerodha"),
+      "SBI MUTUAL FUND": (ShopType.investments, null),
+      "ACH-DR-LIC OF INDIA-LICPREM0098123": (ShopType.bills, "LIC"),
+      "ACH D- BAJAJFINANCE LTD-P400PHT8812345": (
+        ShopType.bills,
+        "Bajaj Finance"
+      ),
+      "SBI Life Insurance": (ShopType.bills, null),
+      "GOOGLE INDIA PVT LTD": (ShopType.entertainment, "Google"),
+      "GOOGLE PLAY": (ShopType.entertainment, "Google Play"),
+      "APPLE.COM/BILL": (ShopType.entertainment, "Apple"),
+      "H&M": (ShopType.shopping, "H&M"),
+      "HENNES & MAURITZ RETAIL P": (ShopType.shopping, "H&M"),
+      "PAYU*SWIGGY": (ShopType.dining, "Swiggy"),
+      "WWW MAKEMYTRIP COM": (ShopType.travel, "MakeMyTrip"),
+      // Not these
+      "H M PATEL": (null, null),
+      "NACH CHAUDHARY": (null, null),
+      "GOOGLY SPORTS": (null, null),
+    };
+    payees.forEach((payee, expected) {
+      KnownShop? shop = findKnownShop(payee);
+      expect((shop?.type, shop?.name), expected, reason: payee);
+    });
+  });
+
+  test("investments and cash get a category of their own", () async {
+    AddedBankTransaction groww =
+        await add(pay("NACH-MUT-GROWW INVEST TECH P Kotak Bank", 5000, night));
+    expect(groww.category.name, "Investments");
+    expect(groww.transaction.name, "Groww");
+    AddedBankTransaction cash = await add(BankMessage(
+      sender: "VM-HDFCBK-S",
+      body: "Rs.2000 withdrawn from HDFC Bank Card x1234 at MG ROAD ATM on "
+          "2026-12-24. Avl bal Rs.5000",
+      date: night,
+    ));
+    expect(cash.category.name, "Cash");
+    expect(cash.transaction.name, "Cash Withdrawal");
+  });
+
+  test("a label is remembered although the bank changes the number", () async {
+    await relabel(await add(pay("ZXQVBR9875011", 700, night)), "2");
+    AddedBankTransaction next = await add(pay("ZXQVBR1234567", 90, night));
+    expect(next.prediction?.reason, PredictionReason.payeeHistory);
+    expect(next.category.name, "Groceries");
+  });
+
   Future<List<String?>> currencies() async =>
       [for (var wallet in await database.getAllWallets()) wallet.currency];
   Future<void> setCurrency(String currency) => database

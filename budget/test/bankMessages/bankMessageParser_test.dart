@@ -24,6 +24,28 @@ void expectParsed(
 }
 
 void main() {
+  test("mandates", () {
+    for (var (body, payee) in [
+      (
+        "UPDATE: INR 28,000.00 debited from HDFC Bank XX1234 on 09-DEC-26. Info: ACH D- Indian Clearing Corp-YAU8IM34JQUQ. Avl bal:INR 2,35,448.04",
+        "ACH D- Indian Clearing Corp-YAU8IM34JQUQ"
+      ),
+      (
+        "INR 28,000.00 debited\nA/c no. XX1234\n17-12-26, 09:41:12\nACH-DR-LIC OF INDIA-LICPREM0098123\nNot you? SMS BLOCK 1234 to +919951860002\nAxis Bank",
+        "ACH-DR-LIC OF INDIA-LICPREM0098123"
+      ),
+      (
+        "NACH Debit of Rs 28,000.00 from A/c XX1234 towards HDFC BANK LOAN on 05-12-2026 is successful.",
+        "HDFC BANK LOAN"
+      ),
+    ]) {
+      ParsedBankMessage? parsed = parse(body);
+      expect(parsed?.payee, payee, reason: body);
+      expect(parsed!.amount, 28000);
+      expect(parsed.isIncome, false);
+    }
+  });
+
   test("payments", () {
     expectParsed(
         "Sent Rs.240.00\nFrom HDFC Bank A/C *1234\nTo SWIGGY\nOn 24/12/26\nRef 433512345678\nNot You?\nCall 18002586161/SMS BLOCK UPI to 7308080808",

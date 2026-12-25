@@ -108,7 +108,7 @@ final RegExp _cardBillPayment = RegExp(
 );
 
 final RegExp _outgoing = RegExp(
-  r"\b(?:debited|spent|sent|withdrawn|paid|deducted|purchase|(?:transaction|txn)(?=[^\n]{0,40}\bcard\b)|Dr\.?(?=\s+(?:from|by|for)))\b|\bDr\.",
+  r"\b(?:debited|debit(?= of\b)|spent|sent|withdrawn|paid|deducted|purchase|(?:transaction|txn)(?=[^\n]{0,40}\bcard\b)|Dr\.?(?=\s+(?:from|by|for)))\b|\bDr\.",
   caseSensitive: false,
 );
 final RegExp _incoming = RegExp(
@@ -138,6 +138,7 @@ ParsedBankMessage? parseBankMessage(BankMessage message) {
   if (amount == null || amount <= 0) return null;
 
   String? accountEnding = _firstGroup(body, [
+    r"\bbank\s+[xX*]+(\d{3,6})\b",
     r"\b(?:a/?c|acct|account|(?:one)?card)(?:\s*(?:no|number)\b\.?)?(?:\s*ending)?(?:\s+(?:with|in))?\s*[:.(]?\s*[xX*.]*\s*(\d{3,6})\b",
   ]);
   String? reference = _firstGroup(body, [
@@ -198,6 +199,9 @@ String? _parsePayee(String body, bool isIncome) {
     ]);
   } else {
     payee = _firstGroup(body, [
+      // Mandates: "Info: ACH D- LIC OF INDIA-LICPREM0098123"
+      r"\b((?:e-?)?(?:NACH|ACH|ECS)[\s\-/]+(?!debit\b|mandate\b)[^\n;,(]{2,60}?)" +
+          _end,
       r"\b(?:to|towards|at)\s+(?:VPA\s+)?([\w.\-]+@[A-Za-z][A-Za-z0-9]+)",
       r"\bUPI/(?:(?:P2[MAP]|DR|CR)/)?\d{9,}/([^/\n]+)",
       r";\s*" + name + r"\s+credited\b",

@@ -1,3 +1,5 @@
+import 'dart:math';
+
 import 'package:budget/struct/bankMessages/knownBrands.dart';
 
 // Shops that can be recognised before the user has labelled anything.
@@ -13,6 +15,8 @@ enum ShopType {
   bills,
   health,
   beauty,
+  investments,
+  cash,
 }
 
 class KnownShop {
@@ -27,6 +31,11 @@ class KnownShop {
 /// name is kept. Longer words are tried first, except [_lastWords].
 const Map<ShopType, String> _words = {
   ShopType.shopping: "duty free|dutyfree",
+  ShopType.investments: "mutual fund|mutualfund|asset management|stock broking"
+      "|stockbroking|stock broker|share broking| amc | sip |clearing corp"
+      "|fixed deposit|recurring deposit|pension system|pension fund| ppf "
+      "| demat |digital gold|digigold",
+  ShopType.cash: "cash withdrawal|cash wdl|atm wdl|atm withdrawal|atm cash",
   ShopType.transit:
       "service station|toll plaza|tyre works|call taxi|car wash| parking"
           "|carwash| tyres| cng",
@@ -39,7 +48,10 @@ const Map<ShopType, String> _words = {
           "|gaming cafe|gaming zone|planetarium|wonder park|cine world|theme park"
           "|water park|game zone|laser tag|multiplex|paintball|waterpark|cineplex"
           "|gamezone|go kart|snooker|talkies|cinema|gokart|turf",
-  ShopType.bills: "power distribution co|piped natural gas|internet service"
+  ShopType.bills: "life insurance|health insurance|general insurance|insurance"
+      "|life assurance|assurance| emi |home loan|car loan|personal loan"
+      "| loan |home finance|housing finance|finance ltd|finance limited"
+      "|power distribution co|piped natural gas|internet service"
       "|gas distributor|mobile postpaid|vidyut prasaran|water authority"
       "|water works dep|cable operator|jal kal vibhag|mobile prepaid"
       "|sewerage board|telephone bill|vidyut vitaran|cable network"
@@ -128,6 +140,8 @@ const Map<ShopType, List<String>> _categoryWords = {
   ShopType.bills: ["bill", "utilit", "recharge"],
   ShopType.health: ["health", "medic", "pharma", "doctor"],
   ShopType.beauty: ["beauty", "salon", "grooming", "personal care"],
+  ShopType.investments: ["invest", "mutual", "stock", "saving"],
+  ShopType.cash: ["cash", "atm"],
 };
 
 /// What to create if the user has no category that suits a type
@@ -142,7 +156,57 @@ const Map<ShopType, (String name, String emoji)> categoryForNewType = {
   ShopType.bills: ("Bills", "🧾"),
   ShopType.health: ("Health", "💊"),
   ShopType.beauty: ("Beauty", "💇"),
+  ShopType.investments: ("Investments", "📈"),
+  ShopType.cash: ("Cash", "💵"),
 };
+
+// Too short or too common to look for inside a longer name
+const Map<String, KnownShop> _wholeNames = {
+  // Mostly charges for Google Play and subscriptions
+  "google": KnownShop(ShopType.entertainment, "Google"),
+  "google services": KnownShop(ShopType.entertainment, "Google"),
+  "google digital services": KnownShop(ShopType.entertainment, "Google"),
+  "apple": KnownShop(ShopType.entertainment, "Apple"),
+  "apple services": KnownShop(ShopType.entertainment, "Apple"),
+  "h m": KnownShop(ShopType.shopping, "H&M"),
+  "h and m": KnownShop(ShopType.shopping, "H&M"),
+  "hnm": KnownShop(ShopType.shopping, "H&M"),
+  "atm": KnownShop(ShopType.cash, "Cash withdrawal"),
+};
+
+final RegExp _company = RegExp(
+    r"\s+(?:pvt|private|ltd|limited|llp|llc|inc|pte|india|com|in)(?=\s|$)");
+
+final RegExp _mandate = RegExp(
+  r"^(?:TP\s+)?(?:e-?)?(?:NACH|ACH|ECS)(?:[\s\-/_:]+(?:DEBIT|DR|D|CREDIT|CR|C)(?=[\s\-/_:]))?[\s\-/_:]+",
+  caseSensitive: false,
+);
+final RegExp _mandateForFund = RegExp(r"^MUT[\s\-/_:]+", caseSensitive: false);
+
+/// The payee without what banks and payment companies put around it:
+/// "NACH-MUT-GROWW INVEST TECH P Kotak Bank." is "GROWW INVEST TECH P" and
+/// "ACH D- BAJAJ FINANCE LTD-P400PHT8812345" is "BAJAJ FINANCE LTD"
+String cleanPayee(String payee) {
+  if (payee.contains("@")) return payee.trim();
+  String cleaned = payee
+      .trim()
+      // The company that handled a card payment: "PAYU*SWIGGY"
+      .replaceFirst(RegExp(r"^[A-Za-z]{2,10}\s?\*\s*(?=[A-Za-z]{2})"), "")
+      .replaceFirst(RegExp(r"^www[\s.]+", caseSensitive: false), "");
+  if (_mandate.hasMatch(cleaned))
+    cleaned = cleaned
+        .replaceFirst(_mandate, "")
+        .replaceFirst(_mandateForFund, "")
+        .replaceFirst(RegExp(r"[\s\-/_:]+(?=\w*\d{4})\w+[\s\-/\w]*$"), "");
+  // The bank's own signature at the end of the message
+  cleaned = cleaned.replaceFirst(
+      RegExp(
+          r"(?<=\w{3}.*)\s+-?\s*(?:Kotak(?: Mahindra)?|HDFC|ICICI|Axis|IndusInd|Yes|IDFC First|Federal|Canara|Union|Indian) Bank\.?$",
+          caseSensitive: false),
+      "");
+  cleaned = cleaned.replaceAll(RegExp(r"^[\s\-/_:.]+|[\s\-/_:]+$"), "");
+  return cleaned.length < 2 ? payee.trim() : cleaned;
+}
 
 /// The words of a name in lower case, without digits and punctuation
 String lettersOf(String payee) => payee
@@ -155,41 +219,104 @@ String lettersOf(String payee) => payee
     .trim();
 
 KnownShop? findKnownShop(String payee) {
-  String name = " ${lettersOf(payee)} ";
+  bool isFund =
+      _mandateForFund.hasMatch(payee.trim().replaceFirst(_mandate, "")) &&
+          _mandate.hasMatch(payee.trim());
+  payee = cleanPayee(payee);
+  String letters = lettersOf(payee);
+  KnownShop? whole = _wholeNames[letters] ??
+      _wholeNames[letters.replaceAll(_company, "").trim()];
+  if (whole != null) return whole;
+  String name = " $letters ";
   for (var (key, shop) in _shops) {
     // Short words only count on their own: "steam" is not tea
     bool found = key.length <= 4 ? name.contains(" $key ") : name.contains(key);
     if (found) return shop;
   }
-  return _findShortenedBrand(payee);
+  return _findSimilarBrand(payee) ??
+      (isFund ? const KnownShop(ShopType.investments, null) : null);
 }
 
-final List<(String, KnownShop)> _brandKeys = [
+/// By the first letters, because those have to be right
+final Map<String, List<(String key, String joined, KnownShop shop)>>
+    _brandKeys = () {
+  Map<String, List<(String, String, KnownShop)>> byStart = {};
   for (var MapEntry(key: type, value: brands) in knownBrands.entries)
     for (var MapEntry(key: name, value: keys) in brands.entries)
-      for (String key in keys.split("|")) (key.trim(), KnownShop(type, name)),
-];
+      for (String key in keys.split("|").map((key) => key.trim())) {
+        String joined = key.replaceAll(" ", "");
+        if (joined.length < 6) continue;
+        byStart
+            .putIfAbsent(joined.substring(0, 4), () => [])
+            .add((key, joined, KnownShop(type, name)));
+      }
+  return byStart;
+}();
 
-/// Banks cut names off and add numbers: "MAKEMYTR9875011" is MakeMyTrip. Only
-/// if most of the name is there, it stops inside a word ("Reliance" could be
-/// anything) and no other brand starts the same way.
-KnownShop? _findShortenedBrand(String payee) {
-  String start = lettersOf(payee.trim().split(RegExp(r"(?<=[A-Za-z])\d")).first)
-      .replaceAll(" ", "");
+/// Banks cut names off, add numbers, run words together and leave out letters:
+/// "MAKEMYTR9875011" is MakeMyTrip and "HENNESNMAURITZ" is H&M. Only if a single
+/// brand comes close.
+KnownShop? _findSimilarBrand(String payee) {
+  List<String> words =
+      lettersOf(payee.trim().split(RegExp(r"(?<=[A-Za-z])\d")).first)
+          .split(" ");
+  String start = words.join();
   if (start.length < 6) return null;
-  KnownShop? found;
-  bool isClear = false;
-  for (var (key, shop) in _brandKeys) {
-    String joined = key.replaceAll(" ", "");
-    if (!joined.startsWith(start)) continue;
-    if (found != null && found.name != shop.name) return null;
-    found = shop;
-    if (start.length < joined.length * 0.7 ||
-        (start.length < joined.length && _endsAtWord(key, start.length)))
-      continue;
-    isClear = true;
+  // What follows the name may be a city or "Pvt Ltd"
+  List<String> starts = [
+    for (int count = 1; count <= words.length; count++) words.take(count).join()
+  ];
+
+  KnownShop? cutOff;
+  bool isCutOff = false, isAmbiguous = false;
+  KnownShop? similar;
+  int fewestMistakes = 99;
+  for (var (key, joined, shop) in _brandKeys[start.substring(0, 4)] ??
+      const <(String, String, KnownShop)>[]) {
+    if (joined.length >= 7 &&
+        (words.length == 1
+            ? start.startsWith(joined)
+            : starts.contains(joined))) return shop;
+    if (joined.startsWith(start)) {
+      if (cutOff != null && cutOff.name != shop.name) isAmbiguous = true;
+      cutOff = shop;
+      // "Reliance" could be anything, so it has to stop inside a word
+      if (start.length >= joined.length * 0.7 &&
+          (start.length == joined.length || !_endsAtWord(key, start.length)))
+        isCutOff = true;
+    }
+    if (joined.length < 10) continue;
+    int allowed = joined.length < 14 ? 1 : 2;
+    for (String text in starts) {
+      if (text.length < 9) continue;
+      int mistakes = _mistakes(text, joined, allowed);
+      if (mistakes > allowed || mistakes >= fewestMistakes) continue;
+      similar = shop;
+      fewestMistakes = mistakes;
+    }
   }
-  return isClear ? found : null;
+  if (isCutOff && !isAmbiguous) return cutOff;
+  return similar;
+}
+
+/// How many letters to add, leave out or change. Anything above [limit] only
+/// means that it is more than that.
+int _mistakes(String a, String b, int limit) {
+  if ((a.length - b.length).abs() > limit) return limit + 1;
+  List<int> row = List.generate(b.length + 1, (i) => i);
+  for (int i = 1; i <= a.length; i++) {
+    int diagonal = row[0];
+    row[0] = i;
+    int lowest = i;
+    for (int j = 1; j <= b.length; j++) {
+      int changed = diagonal + (a[i - 1] == b[j - 1] ? 0 : 1);
+      diagonal = row[j];
+      row[j] = min(changed, min(row[j], row[j - 1]) + 1);
+      lowest = min(lowest, row[j]);
+    }
+    if (lowest > limit) return limit + 1;
+  }
+  return row.last;
 }
 
 /// Whether the first letters of the name, not counting spaces, are whole words
