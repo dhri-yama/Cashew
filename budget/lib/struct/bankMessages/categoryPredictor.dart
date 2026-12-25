@@ -69,7 +69,14 @@ class LabelledPayment {
   final Place? place;
 }
 
-enum PredictionReason { payeeHistory, savedTitle, knownShop, place, habit }
+enum PredictionReason {
+  payeeHistory,
+  savedTitle,
+  knownShop,
+  shopName,
+  place,
+  habit
+}
 
 class CategoryPrediction {
   const CategoryPrediction({

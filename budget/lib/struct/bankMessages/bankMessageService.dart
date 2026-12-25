@@ -9,6 +9,7 @@ import 'package:budget/functions.dart';
 import 'package:budget/struct/bankMessages/bankMessageParser.dart';
 import 'package:budget/struct/bankMessages/categoryPredictor.dart';
 import 'package:budget/struct/bankMessages/knownShops.dart';
+import 'package:budget/struct/bankMessages/shopModel.dart';
 import 'package:budget/struct/databaseGlobal.dart';
 import 'package:budget/struct/notificationsGlobal.dart';
 import 'package:budget/struct/settings.dart';
@@ -340,23 +341,42 @@ Future<CategoryPrediction?> _predict(
     }
   }
 
-  if (shop != null && !parsed.isIncome) {
+  // The app starts without a category for health, for example. Created when
+  // needed, because a habit would be a worse guess than what the shop sells.
+  Future<TransactionCategory> categoryFor(ShopType type) async {
     List<TransactionCategory> options = categories
         .where((category) =>
             !category.income && category.name != needsLabelCategoryName)
         .toList();
     int? index = findCategoryForShop(
-        shop.type, options.map((category) => category.name).toList());
-    if (index != null)
-      return CategoryPrediction(
-        label: labelFor(options[index]),
-        reason: PredictionReason.knownShop,
-        confidence: 0.8,
-        title: shop.name,
-      );
+        type, options.map((category) => category.name).toList());
+    if (index != null) return options[index];
+    var (name, emoji) = categoryForNewType[type]!;
+    TransactionCategory created =
+        await _createCategory(name, emoji: emoji, income: false);
+    categoriesByPk[created.categoryPk] = created;
+    return created;
+  }
+
+  if (shop != null && !parsed.isIncome) {
+    return CategoryPrediction(
+      label: labelFor(await categoryFor(shop.type)),
+      reason: PredictionReason.knownShop,
+      confidence: 0.8,
+      title: shop.name,
+    );
   }
 
   if (parsed.isCashWithdrawal) return null;
+  if (payee != null && shop == null && !parsed.isIncome) {
+    if (await _guessFromName(payee) case (ShopType type, double confidence))
+      return CategoryPrediction(
+        label: labelFor(await categoryFor(type)),
+        reason: PredictionReason.shopName,
+        confidence: confidence,
+      );
+  }
+
   return predictFromPlace(
         amount: parsed.amount,
         isIncome: parsed.isIncome,
@@ -371,6 +391,15 @@ Future<CategoryPrediction?> _predict(
         history: history,
         place: place,
       );
+}
+
+Future<(ShopType, double)?> _guessFromName(String payee) async {
+  try {
+    return (await ShopModel.load()).guess(payee);
+  } catch (e) {
+    print("Could not use the shop model: " + e.toString());
+    return null;
+  }
 }
 
 Future<List<LabelledPayment>> _loadHistory(
@@ -598,6 +627,7 @@ String describeParsedBankMessage(ParsedBankMessage parsed) {
     PredictionReason.payeeHistory => "Labelled like your earlier payments.",
     PredictionReason.savedTitle => "Matches a title you use.",
     PredictionReason.knownShop => "Recognised the shop.",
+    PredictionReason.shopName => "A guess from the shop's name.",
     PredictionReason.place => "A guess: you've paid for this here before.",
     PredictionReason.habit =>
       "A guess: you paid about this much for this around this time before.",
@@ -822,23 +852,25 @@ Future<(TransactionCategory, bool isNew)> _findOrCreateCategory(String typed,
 
   String name = typed.length > 50 ? typed.substring(0, 50) : typed;
   name = name[0].toUpperCase() + name.substring(1);
+  return (await _createCategory(name, emoji: "🏷️", income: income), true);
+}
+
+Future<TransactionCategory> _createCategory(String name,
+    {required String emoji, required bool income}) async {
   int rowId = await database.createOrUpdateCategory(
     insert: true,
     TransactionCategory(
       categoryPk: "-1",
       name: name,
       colour: "0xFF78909C",
-      emojiIconName: "🏷️",
+      emojiIconName: emoji,
       dateCreated: DateTime.now(),
       dateTimeModified: null,
       order: await database.getAmountOfCategories(),
       income: income,
     ),
   );
-  return (
-    await (database.select(database.categories)
-          ..where((category) => category.rowId.equals(rowId)))
-        .getSingle(),
-    true
-  );
+  return await (database.select(database.categories)
+        ..where((category) => category.rowId.equals(rowId)))
+      .getSingle();
 }

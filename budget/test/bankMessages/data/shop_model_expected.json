@@ -1,0 +1,737 @@
+[
+[
+"SHREE GANESH TEA CENTRE",
+"tea",
+0.4216
+],
+[
+"RAMU CHAI WALA",
+"tea",
+0.7461
+],
+[
+"TEA POST",
+"tea",
+0.9001
+],
+[
+"FILTER KAAPI",
+"other",
+0.2325
+],
+[
+"NEW AMRUTTULYA",
+"tea",
+0.69
+],
+[
+"YEWALE AMRUTTULYA",
+"tea",
+0.6644
+],
+[
+"SRI SAI COFFEE BAR",
+"tea",
+0.7969
+],
+[
+"KUMBAKONAM DEGREE COFFEE",
+"tea",
+0.8251
+],
+[
+"SRI KRISHNA TIFFINS",
+"dining",
+0.6237
+],
+[
+"ANNAPURNA MESS",
+"dining",
+0.6662
+],
+[
+"UDUPI UPAHAR",
+"dining",
+0.5273
+],
+[
+"HOTEL SARAVANA BHAVAN",
+"travel",
+0.7726
+],
+[
+"PUNJABI RASOI",
+"dining",
+0.9523
+],
+[
+"LAZEEZ KITCHEN",
+"dining",
+0.9076
+],
+[
+"BALAJI FAST FOOD",
+"dining",
+0.9254
+],
+[
+"NEW DELHI CHAAT BHANDAR",
+"dining",
+0.8478
+],
+[
+"JAI BHAVANI VADAPAV",
+"dining",
+0.5982
+],
+[
+"SHREE MITHAI",
+"dining",
+0.613
+],
+[
+"A1 SHAWARMA",
+"dining",
+0.7419
+],
+[
+"NATURALS ICE CREAM",
+"dining",
+0.8389
+],
+[
+"JUICE JUNCTION",
+"dining",
+0.8397
+],
+[
+"MOMO POINT",
+"dining",
+0.7401
+],
+[
+"GUPTA PAV BHAJI",
+"dining",
+0.6755
+],
+[
+"THALASSERY HOTEL",
+"travel",
+0.4863
+],
+[
+"PIZZA CORNER",
+"dining",
+0.9917
+],
+[
+"BOMBAY SANDWICH",
+"dining",
+0.5751
+],
+[
+"PARATHA HOUSE",
+"dining",
+0.5629
+],
+[
+"ROLLS KING",
+"dining",
+0.7359
+],
+[
+"ANDHRA MEALS",
+"other",
+0.3121
+],
+[
+"CAKE WALK",
+"dining",
+0.9173
+],
+[
+"IDLI FACTORY",
+"dining",
+0.3573
+],
+[
+"SRI VENKATESWARA GENERAL STORES",
+"groceries",
+0.8937
+],
+[
+"NANDINI MILK PARLOUR",
+"groceries",
+0.5875
+],
+[
+"MAHALAXMI TRADERS GROCERY",
+"groceries",
+0.8605
+],
+[
+"FRESH VEGETABLES",
+"groceries",
+0.9685
+],
+[
+"GUPTA GENERAL STORE",
+"groceries",
+0.924
+],
+[
+"ROYAL CHICKEN CENTRE",
+"dining",
+0.6853
+],
+[
+"SHIV DAIRY",
+"groceries",
+0.9403
+],
+[
+"DAILY NEEDS",
+"groceries",
+0.5665
+],
+[
+"LAKSHMI FRUITS",
+"groceries",
+0.8966
+],
+[
+"MORE RETAIL",
+"shopping",
+0.3726
+],
+[
+"BHARAT MART",
+"groceries",
+0.7395
+],
+[
+"ANIL DEPARTMENTAL STORE",
+"groceries",
+0.6748
+],
+[
+"AL NOOR MUTTON SHOP",
+"groceries",
+0.5437
+],
+[
+"HOPCOMS",
+"other",
+0.2676
+],
+[
+"SHREE BALAJI TEXTILES",
+"shopping",
+0.8624
+],
+[
+"KUMAR ELECTRICALS",
+"shopping",
+0.5503
+],
+[
+"NEW FASHION",
+"shopping",
+0.9713
+],
+[
+"MOBILE WORLD",
+"shopping",
+0.9894
+],
+[
+"PATEL HARDWARE",
+"shopping",
+0.9341
+],
+[
+"SRI RAM STATIONERY",
+"shopping",
+0.5448
+],
+[
+"LENSKART",
+"shopping",
+0.6006
+],
+[
+"TANISHQ JEWELLERS",
+"shopping",
+0.9147
+],
+[
+"BATA SHOE STORE",
+"shopping",
+0.9572
+],
+[
+"VIJAY SALES",
+"shopping",
+0.6429
+],
+[
+"SAREE EMPORIUM",
+"shopping",
+0.9918
+],
+[
+"ZUDIO",
+"beauty",
+0.2534
+],
+[
+"GIFT GALLERY",
+"shopping",
+0.9585
+],
+[
+"RAJ FOOTWEAR",
+"shopping",
+0.9841
+],
+[
+"SAPNA BOOK HOUSE",
+"shopping",
+0.8966
+],
+[
+"KIDS WEAR",
+"shopping",
+0.9735
+],
+[
+"PEPPERFRY",
+"dining",
+0.3115
+],
+[
+"BALAJI PETROLEUM",
+"transit",
+0.9468
+],
+[
+"HP SERVICE STATION",
+"transit",
+0.8862
+],
+[
+"INDIAN OIL",
+"dining",
+0.2419
+],
+[
+"SHELL INDIA",
+"other",
+0.4924
+],
+[
+"SRI SAI AUTO WORKS",
+"transit",
+0.9446
+],
+[
+"JAI HIND TYRES",
+"transit",
+0.9548
+],
+[
+"BMTC",
+"other",
+0.2604
+],
+[
+"GANESH MOTORS SERVICE",
+"transit",
+0.9629
+],
+[
+"KRISHNA CAR WASH",
+"transit",
+0.8568
+],
+[
+"CITY PARKING",
+"transit",
+0.8302
+],
+[
+"BHARAT PETROLEUM",
+"transit",
+0.951
+],
+[
+"OYO ROOMS",
+"travel",
+0.9918
+],
+[
+"HOTEL TAJ RESIDENCY",
+"travel",
+0.9964
+],
+[
+"SRS TRAVELS",
+"travel",
+0.8489
+],
+[
+"GREEN VALLEY RESORT",
+"travel",
+0.9835
+],
+[
+"SAI TOURS AND TRAVELS",
+"travel",
+0.9722
+],
+[
+"TREEBO HOTELS",
+"travel",
+0.9981
+],
+[
+"HILL VIEW LODGE",
+"travel",
+0.9941
+],
+[
+"ORANGE TOURS",
+"travel",
+0.8946
+],
+[
+"INOX LEISURE",
+"entertainment",
+0.5876
+],
+[
+"CINEPOLIS INDIA",
+"entertainment",
+0.9173
+],
+[
+"WONDERLA HOLIDAYS",
+"travel",
+0.9422
+],
+[
+"SRI LAKSHMI THEATRE",
+"entertainment",
+0.9945
+],
+[
+"GAME ZONE",
+"entertainment",
+0.9733
+],
+[
+"TIMEZONE",
+"entertainment",
+0.6059
+],
+[
+"MIRAJ CINEMAS",
+"entertainment",
+0.9965
+],
+[
+"SRI SAI MEDICALS",
+"health",
+0.9812
+],
+[
+"WELLNESS FOREVER",
+"beauty",
+0.4834
+],
+[
+"DR SHARMA CLINIC",
+"health",
+0.9954
+],
+[
+"CITY DIAGNOSTICS",
+"health",
+0.9777
+],
+[
+"THYROCARE",
+"health",
+0.6642
+],
+[
+"DENTAL CARE",
+"health",
+0.9925
+],
+[
+"NEW LIFE CHEMIST",
+"health",
+0.803
+],
+[
+"CULT FIT",
+"health",
+0.8972
+],
+[
+"GOLDS GYM",
+"health",
+0.9286
+],
+[
+"JAN AUSHADHI KENDRA",
+"health",
+0.5058
+],
+[
+"VISION EYE CARE",
+"health",
+0.7832
+],
+[
+"LOOKS SALON",
+"beauty",
+0.9996
+],
+[
+"NATURALS BEAUTY PARLOUR",
+"beauty",
+0.9998
+],
+[
+"SRI HAIR DRESSERS",
+"beauty",
+0.8781
+],
+[
+"GENTS PARLOUR",
+"beauty",
+0.9749
+],
+[
+"LAKME SALON",
+"beauty",
+0.9985
+],
+[
+"STYLE N CUTS",
+"beauty",
+0.9274
+],
+[
+"URBAN SPA",
+"beauty",
+0.911
+],
+[
+"SURESH KUMAR",
+"other",
+0.748
+],
+[
+"PRIYA SHARMA",
+"other",
+0.4512
+],
+[
+"MOHAMMED IRFAN",
+"other",
+0.6683
+],
+[
+"LAKSHMI NARAYANAN",
+"other",
+0.4471
+],
+[
+"RAJESH",
+"other",
+0.5466
+],
+[
+"ANITA DEVI",
+"other",
+0.7957
+],
+[
+"VENKATESH R",
+"other",
+0.5371
+],
+[
+"MR AMIT SINGH",
+"other",
+0.8353
+],
+[
+"S MANIKANDAN",
+"other",
+0.5115
+],
+[
+"DEEPAK YADAV",
+"other",
+0.5115
+],
+[
+"FATHIMA BEEVI",
+"other",
+0.4009
+],
+[
+"GURPREET SINGH",
+"other",
+0.4137
+],
+[
+"SUNITA PATIL",
+"other",
+0.6465
+],
+[
+"K RAMESH BABU",
+"other",
+0.5669
+],
+[
+"ARJUN REDDY",
+"other",
+0.5619
+],
+[
+"NEHA GUPTA",
+"other",
+0.6441
+],
+[
+"JOSEPH THOMAS",
+"other",
+0.7683
+],
+[
+"RAVI TEJA",
+"other",
+0.6089
+],
+[
+"SHIVAM MISHRA",
+"other",
+0.3157
+],
+[
+"POOJA",
+"other",
+0.4516
+],
+[
+"DPS SCHOOL",
+"other",
+0.9945
+],
+[
+"SRI RAMA TEMPLE",
+"other",
+0.9642
+],
+[
+"LIC OF INDIA",
+"other",
+0.6782
+],
+[
+"BYJUS",
+"dining",
+0.1721
+],
+[
+"SHIVA ENTERPRISES",
+"shopping",
+0.5446
+],
+[
+"SAI TRADERS",
+"shopping",
+0.4734
+],
+[
+"KRISHNA ENTERPRISES",
+"shopping",
+0.5288
+],
+[
+"M S ASSOCIATES",
+"other",
+0.9497
+],
+[
+"GANESH AND SONS",
+"shopping",
+0.4941
+],
+[
+"OM SAI RAM",
+"other",
+0.3753
+],
+[
+"Domino's 24x7",
+"dining",
+0.4074
+],
+[
+"paytmqr2810",
+"other",
+0.1888
+],
+[
+"q123456789",
+"other",
+0.1809
+],
+[
+"bharatpe",
+"other",
+0.4061
+],
+[
+"srikrishnatiffins",
+"dining",
+0.4138
+],
+[
+"suresh1990",
+"other",
+0.3305
+],
+[
+"gpay",
+"other",
+0.3218
+],
+[
+"vyapar",
+"other",
+0.4699
+],
+[
+"balajimedicals",
+"health",
+0.9249
+],
+[
+"mab",
+"other",
+0.1947
+],
+[
+"9876543210",
+"other",
+0.1956
+]
+]

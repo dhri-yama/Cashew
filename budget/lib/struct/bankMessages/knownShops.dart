@@ -10,6 +10,7 @@ enum ShopType {
   entertainment,
   bills,
   health,
+  beauty,
 }
 
 class KnownShop {
@@ -162,19 +163,35 @@ const Map<ShopType, List<String>> _categoryWords = {
   ShopType.entertainment: ["entertainment", "subscription", "movie"],
   ShopType.bills: ["bill", "utilit", "recharge"],
   ShopType.health: ["health", "medic", "pharma", "doctor"],
+  ShopType.beauty: ["beauty", "salon", "grooming", "personal care"],
 };
 
+/// What to create if the user has no category that suits a type
+const Map<ShopType, (String name, String emoji)> categoryForNewType = {
+  ShopType.tea: ("Tea", "☕"),
+  ShopType.dining: ("Dining", "🍽️"),
+  ShopType.groceries: ("Groceries", "🛒"),
+  ShopType.shopping: ("Shopping", "🛍️"),
+  ShopType.transit: ("Transit", "🚌"),
+  ShopType.travel: ("Travel", "✈️"),
+  ShopType.entertainment: ("Entertainment", "🎬"),
+  ShopType.bills: ("Bills", "🧾"),
+  ShopType.health: ("Health", "💊"),
+  ShopType.beauty: ("Beauty", "💇"),
+};
+
+/// The words of a name in lower case, without digits and punctuation
+String lettersOf(String payee) => payee
+    .toLowerCase()
+    // For a UPI ID the part after @ is the payment app, not the shop
+    .split("@")
+    .first
+    .replaceAll(RegExp(r"['’`]"), "")
+    .replaceAll(RegExp(r"[^a-z]+"), " ")
+    .trim();
+
 KnownShop? findKnownShop(String payee) {
-  // For a UPI ID the part after @ is the payment app, not the shop
-  String name = " " +
-      payee
-          .toLowerCase()
-          .split("@")
-          .first
-          .replaceAll(RegExp(r"['’`]"), "")
-          .replaceAll(RegExp(r"[^a-z]+"), " ")
-          .trim() +
-      " ";
+  String name = " ${lettersOf(payee)} ";
   for (MapEntry<String, KnownShop> shop in _shops.entries) {
     // Short words only count on their own: "steam" is not tea
     bool found = shop.key.length <= 4
