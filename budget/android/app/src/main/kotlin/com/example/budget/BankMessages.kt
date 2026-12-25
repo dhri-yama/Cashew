@@ -46,13 +46,14 @@ object BankMessages {
             })
         }
 
-    fun readInbox(context: Context, since: Long): List<Map<String, Any?>> {
+    /** Messages from [since] up to but not including [until], oldest first */
+    fun readInbox(context: Context, since: Long, until: Long): List<Map<String, Any?>> {
         val messages = mutableListOf<Map<String, Any?>>()
         context.contentResolver.query(
             Uri.parse("content://sms/inbox"),
             arrayOf(Telephony.Sms.ADDRESS, Telephony.Sms.BODY, Telephony.Sms.DATE),
-            "${Telephony.Sms.DATE} >= ?",
-            arrayOf(since.toString()),
+            "${Telephony.Sms.DATE} >= ? AND ${Telephony.Sms.DATE} < ?",
+            arrayOf(since.toString(), until.toString()),
             "${Telephony.Sms.DATE} ASC"
         )?.use { cursor ->
             while (cursor.moveToNext()) {

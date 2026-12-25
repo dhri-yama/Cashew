@@ -36,7 +36,8 @@ class MainActivity: FlutterFragmentActivity() {
                 }
                 "readInbox" -> try {
                     val since = call.argument<Number>("since")!!.toLong()
-                    result.success(BankMessages.readInbox(this, since))
+                    val until = call.argument<Number>("until")?.toLong() ?: Long.MAX_VALUE
+                    result.success(BankMessages.readInbox(this, since, until))
                 } catch (e: SecurityException) {
                     result.error("no_permission", e.message, null)
                 }

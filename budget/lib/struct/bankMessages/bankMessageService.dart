@@ -123,30 +123,93 @@ Future<void> scanMissedBankMessages() async {
   int since = sharedPreferences.getInt(_lastScanKey) ?? now;
   try {
     // Overlap a little, messages that were already added are skipped
-    await scanBankMessages(
-        DateTime.fromMillisecondsSinceEpoch(since - 10 * 60 * 1000));
+    await addFromBankMessages(await _readInbox(
+        DateTime.fromMillisecondsSinceEpoch(since - 10 * 60 * 1000)));
     await sharedPreferences.setInt(_lastScanKey, now);
   } on PlatformException catch (e) {
     print("Could not read messages: " + e.toString());
   }
 }
 
-/// Returns the number of transactions that were added
-Future<int> scanBankMessages(DateTime since, {bool notify = true}) async {
-  dynamic messages = await _channel
-      .invokeMethod("readInbox", {"since": since.millisecondsSinceEpoch});
-  return (await addFromBankMessages(_decodeMessages(messages), notify: notify))
-      .length;
+/// Oldest first. [until] itself is not included.
+Future<List<BankMessage>> _readInbox(DateTime since, {DateTime? until}) async =>
+    _decodeMessages(await _channel.invokeMethod("readInbox", {
+      "since": since.millisecondsSinceEpoch,
+      if (until != null) "until": until.millisecondsSinceEpoch,
+    }));
+
+enum FoundPaymentStatus {
+  isNew,
+  added,
+
+  /// The user entered something for the same amount around the same day
+  maybeEntered,
+}
+
+typedef FoundPayment = ({
+  BankMessage message,
+  ParsedBankMessage parsed,
+  FoundPaymentStatus status,
+});
+
+/// The payments in messages from the first up to and including the last day,
+/// newest first. Nothing is added yet.
+Future<List<FoundPayment>> findPaymentsBetween(
+    DateTime firstDay, DateTime lastDay) async {
+  DateTime start = DateTime(firstDay.year, firstDay.month, firstDay.day);
+  DateTime end = DateTime(lastDay.year, lastDay.month, lastDay.day + 1);
+  List<BankMessage> messages = await _readInbox(start, until: end);
+
+  await sharedPreferences.reload();
+  List<Transaction> existing = await (database.select(database.transactions)
+        ..where((t) => t.dateCreated.isBetweenValues(
+            start.subtract(Duration(days: 2)), end.add(Duration(days: 2)))))
+      .get();
+  Set<String> addedReferences = {};
+  List<Transaction> entered = [];
+  for (Transaction transaction in existing) {
+    if (!transaction.note.startsWith(_notePrefix))
+      entered.add(transaction);
+    else if (RegExp(r"\nRef (\S+)").firstMatch(transaction.note)
+        case Match match)
+      addedReferences.add("${match.group(1)}:${transaction.income}");
+  }
+
+  List<FoundPayment> found = [];
+  Set<String> inRange = {};
+  for (BankMessage message in messages) {
+    ParsedBankMessage? parsed = parseBankMessage(message);
+    if (parsed == null) continue;
+    String reference = "${parsed.reference}:${parsed.isIncome}";
+    // Some banks send two messages about one payment
+    if (parsed.reference != null && !inRange.add(reference)) continue;
+
+    FoundPaymentStatus status = FoundPaymentStatus.isNew;
+    if (_wasSeen(message, parsed) || addedReferences.contains(reference)) {
+      status = FoundPaymentStatus.added;
+    } else {
+      int match = entered.indexWhere((transaction) =>
+          transaction.income == parsed.isIncome &&
+          (transaction.amount.abs() - parsed.amount).abs() < 0.005 &&
+          transaction.dateCreated.difference(parsed.date).abs() <
+              Duration(hours: 36));
+      if (match != -1) {
+        status = FoundPaymentStatus.maybeEntered;
+        // One entry can only stand for one payment
+        entered.removeAt(match);
+      }
+    }
+    found.add((message: message, parsed: parsed, status: status));
+  }
+  return found.reversed.toList();
 }
 
 /// How recent messages would be read, newest first, without adding anything.
 /// Messages that mention an amount but were skipped have no result.
 Future<List<(BankMessage, ParsedBankMessage?)>> previewBankMessages(
     DateTime since) async {
-  dynamic messages = await _channel
-      .invokeMethod("readInbox", {"since": since.millisecondsSinceEpoch});
   return [
-    for (BankMessage message in _decodeMessages(messages).reversed)
+    for (BankMessage message in (await _readInbox(since)).reversed)
       if (parseBankMessage(message) case ParsedBankMessage parsed)
         (message, parsed)
       else if (isKnownBank(message.sender) && mentionsAmount(message.body))
@@ -207,10 +270,12 @@ Future<void> _withoutApp(Future<void> Function() action) async {
 
 Future<void> _queue = Future.value();
 
-/// Messages are handled one at a time, so the same one can't be added twice
+/// Messages are handled one at a time, so the same one can't be added twice,
+/// unless the user asked for it with [evenIfAdded].
 Future<List<AddedBankTransaction>> addFromBankMessages(
   List<BankMessage> messages, {
   bool notify = true,
+  bool evenIfAdded = false,
 }) {
   Completer<List<AddedBankTransaction>> completer = Completer();
   _queue = _queue.then((_) async {
@@ -221,7 +286,8 @@ Future<List<AddedBankTransaction>> addFromBankMessages(
       // Oldest first, so later messages learn from earlier ones
       for (BankMessage message in [...messages]
         ..sort((a, b) => a.date.compareTo(b.date))) {
-        AddedBankTransaction? result = await _addFromBankMessage(message);
+        AddedBankTransaction? result =
+            await _addFromBankMessage(message, evenIfAdded: evenIfAdded);
         if (result == null) continue;
         added.add(result);
         if (notify) await _notify(result);
@@ -234,10 +300,11 @@ Future<List<AddedBankTransaction>> addFromBankMessages(
   return completer.future;
 }
 
-Future<AddedBankTransaction?> _addFromBankMessage(BankMessage message) async {
+Future<AddedBankTransaction?> _addFromBankMessage(BankMessage message,
+    {required bool evenIfAdded}) async {
   ParsedBankMessage? parsed = parseBankMessage(message);
   if (parsed == null) return null;
-  if (_wasSeen(message, parsed)) return null;
+  if (!evenIfAdded && _wasSeen(message, parsed)) return null;
 
   List<TransactionCategory> categories =
       await database.getAllCategories(includeSubCategories: true);
@@ -511,7 +578,7 @@ Future<void> _markSeen(BankMessage message, ParsedBankMessage parsed) async {
   List<String> seen = sharedPreferences.getStringList(_seenKey) ?? [];
   await sharedPreferences.setStringList(_seenKey, [
     "${message.date.millisecondsSinceEpoch}|${_seenIdentity(message, parsed)}",
-    ...seen.take(1999),
+    ...seen.take(4999),
   ]);
 }
 

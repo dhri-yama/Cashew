@@ -5,6 +5,8 @@ import 'package:budget/struct/settings.dart';
 import 'package:budget/functions.dart';
 import 'package:budget/colors.dart';
 import 'package:budget/widgets/tappable.dart';
+import 'package:budget/widgets/saveBottomButton.dart';
+import 'package:budget/widgets/util/showDatePicker.dart';
 import 'package:budget/widgets/framework/pageFramework.dart';
 import 'package:budget/widgets/globalSnackbar.dart';
 import 'package:budget/widgets/navigationFramework.dart';
@@ -26,7 +28,6 @@ class _BankMessagesPageState extends State<BankMessagesPage>
     with WidgetsBindingObserver {
   bool enabled = appStateSettings["bankMessages"] == true;
   bool permissionDenied = false;
-  bool scanning = false;
   bool useLocation = appStateSettings["bankMessagesLocation"] == true;
   bool locationDenied = false;
   String locationAccess = "always";
@@ -109,29 +110,15 @@ class _BankMessagesPageState extends State<BankMessagesPage>
     if (granted) pushRoute(context, BankMessagesPreviewPage());
   }
 
-  Future<void> scanLastMonth() async {
-    if (scanning) return;
-    scanning = true;
-    loadingIndeterminateKey.currentState?.setVisibility(true);
-    try {
-      int added = await scanBankMessages(
-        DateTime.now().subtract(Duration(days: 30)),
-        notify: false,
-      );
-      openSnackbar(SnackbarMessage(
-        title: added == 1 ? "Added 1 transaction" : "Added $added transactions",
-        icon: Icons.sms_rounded,
-      ));
-    } catch (e) {
-      openSnackbar(SnackbarMessage(
-        title: "Could not read messages",
-        description: e.toString(),
-        icon: Icons.warning_rounded,
-      ));
-    } finally {
-      scanning = false;
-      loadingIndeterminateKey.currentState?.setVisibility(false);
-    }
+  Future<void> addFromDateRange() async {
+    bool granted = await requestBankMessagesPermission();
+    if (!mounted) return;
+    setState(() => permissionDenied = !granted);
+    if (!granted) return;
+    DateTimeRange? range =
+        (await showCustomDateRangePicker(context, null)).dateTimeRange;
+    if (range != null && mounted)
+      pushRoute(context, BankMessagesRangePage(range: range));
   }
 
   @override
@@ -209,14 +196,13 @@ class _BankMessagesPageState extends State<BankMessagesPage>
           icon: outlined ? Icons.fact_check_outlined : Icons.fact_check_rounded,
           onTap: openPreview,
         ),
-        if (enabled)
-          SettingsContainer(
-            title: "Add the last 30 days",
-            description:
-                "Transactions you already entered by hand will appear twice",
-            icon: outlined ? Icons.history_outlined : Icons.history_rounded,
-            onTap: scanLastMonth,
-          ),
+        SettingsContainer(
+          title: "Add from a date range",
+          description:
+              "Choose the days, then which payments in those messages to add",
+          icon: outlined ? Icons.date_range_outlined : Icons.date_range_rounded,
+          onTap: addFromDateRange,
+        ),
       ],
     );
   }
@@ -311,6 +297,218 @@ class BankMessagePreviewEntry extends StatelessWidget {
               ),
               SizedBox(height: 6),
               TextFont(text: message.body, fontSize: 13, maxLines: 8),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class BankMessagesRangePage extends StatefulWidget {
+  const BankMessagesRangePage({required this.range, super.key});
+  final DateTimeRange range;
+
+  @override
+  State<BankMessagesRangePage> createState() => _BankMessagesRangePageState();
+}
+
+class _BankMessagesRangePageState extends State<BankMessagesRangePage> {
+  List<FoundPayment>? found;
+  String? error;
+  final Set<FoundPayment> selected = {};
+  bool adding = false;
+
+  @override
+  void initState() {
+    super.initState();
+    find();
+  }
+
+  Future<void> find() async {
+    try {
+      List<FoundPayment> result =
+          await findPaymentsBetween(widget.range.start, widget.range.end);
+      if (mounted)
+        setState(() {
+          found = result;
+          selected.addAll(result
+              .where((payment) => payment.status == FoundPaymentStatus.isNew));
+        });
+    } catch (e) {
+      if (mounted) setState(() => error = e.toString());
+    }
+  }
+
+  Future<void> addSelected() async {
+    if (adding || selected.isEmpty) return;
+    setState(() => adding = true);
+    loadingIndeterminateKey.currentState?.setVisibility(true);
+    try {
+      List<AddedBankTransaction> added = await addFromBankMessages(
+        [for (FoundPayment payment in selected) payment.message],
+        notify: false,
+        // The ones added before are only selected if the user ticked them
+        evenIfAdded: true,
+      );
+      int unlabelled = added
+          .where((transaction) =>
+              transaction.category.name == needsLabelCategoryName)
+          .length;
+      openSnackbar(SnackbarMessage(
+        title: "Added ${_count(added.length, "transaction")}",
+        description: unlabelled == 0
+            ? null
+            : "$unlabelled in \"$needsLabelCategoryName\" for you to label",
+        icon: Icons.sms_rounded,
+      ));
+      if (mounted) popRoute(context);
+    } catch (e) {
+      openSnackbar(SnackbarMessage(
+        title: "Could not add everything",
+        description: e.toString(),
+        icon: Icons.warning_rounded,
+      ));
+      // Shows which ones were added before it went wrong
+      selected.clear();
+      await find();
+    } finally {
+      loadingIndeterminateKey.currentState?.setVisibility(false);
+      if (mounted) setState(() => adding = false);
+    }
+  }
+
+  String _count(int count, String noun) =>
+      "$count $noun${count == 1 ? "" : "s"}";
+
+  String _day(DateTime date) => getWordedDateShort(date,
+      showTodayTomorrow: false, includeYear: date.year != DateTime.now().year);
+
+  String get intro {
+    if (error != null) return "Could not read messages: $error";
+    if (found == null) return "Reading messages...";
+    if (found!.isEmpty) return "No payments in bank messages on these days.";
+    return "${_count(found!.length, "payment")} found. Tap one to include it or leave it out.";
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    List<FoundPayment> payments = found ?? [];
+    return PageFramework(
+      dragDownToDismiss: true,
+      title: "Add Payments",
+      staticOverlay: payments.isEmpty
+          ? null
+          : Align(
+              alignment: AlignmentDirectional.bottomCenter,
+              child: SaveBottomButton(
+                label: adding
+                    ? "Adding..."
+                    : "Add ${_count(selected.length, "transaction")}",
+                disabled: adding || selected.isEmpty,
+                onTap: addSelected,
+              ),
+            ),
+      slivers: [
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsetsDirectional.only(
+                bottom: 10, start: 20, end: 20),
+            child: TextFont(
+              text:
+                  "${_day(widget.range.start)} to ${_day(widget.range.end)}. $intro",
+              fontSize: 14,
+              maxLines: 10,
+            ),
+          ),
+        ),
+        SliverList.builder(
+          itemCount: payments.length,
+          itemBuilder: (context, index) => FoundPaymentEntry(
+            payment: payments[index],
+            selected: selected.contains(payments[index]),
+            onTap: () {
+              if (adding) return;
+              setState(() {
+                if (!selected.remove(payments[index]))
+                  selected.add(payments[index]);
+              });
+            },
+          ),
+        ),
+        SliverToBoxAdapter(child: SizedBox(height: 90)),
+      ],
+    );
+  }
+}
+
+class FoundPaymentEntry extends StatelessWidget {
+  const FoundPaymentEntry({
+    required this.payment,
+    required this.selected,
+    required this.onTap,
+    super.key,
+  });
+  final FoundPayment payment;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    String? note = switch (payment.status) {
+      FoundPaymentStatus.isNew => null,
+      FoundPaymentStatus.added => "Already added",
+      FoundPaymentStatus.maybeEntered => "You may have entered this yourself",
+    };
+    return Padding(
+      padding: const EdgeInsetsDirectional.only(start: 15, end: 15, bottom: 8),
+      child: Tappable(
+        borderRadius: 15,
+        color: getColor(context, "lightDarkAccentHeavyLight"),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsetsDirectional.symmetric(
+              horizontal: 15, vertical: 12),
+          child: Row(
+            children: [
+              Icon(
+                selected
+                    ? Icons.check_circle_rounded
+                    : Icons.radio_button_unchecked_rounded,
+                color: selected
+                    ? Theme.of(context).colorScheme.primary
+                    : getColor(context, "textLight"),
+              ),
+              SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    TextFont(
+                      text: describeParsedBankMessage(payment.parsed),
+                      fontSize: 16,
+                      fontWeight: FontWeight.bold,
+                      maxLines: 2,
+                      textColor: getColor(
+                          context,
+                          payment.parsed.isIncome
+                              ? "incomeAmount"
+                              : "expenseAmount"),
+                    ),
+                    SizedBox(height: 2),
+                    TextFont(
+                      text: [
+                        getWordedDateShort(payment.parsed.date),
+                        payment.message.sender,
+                        if (note != null) note,
+                      ].join(", "),
+                      fontSize: 13,
+                      maxLines: 2,
+                      textColor: getColor(context, "textLight"),
+                    ),
+                  ],
+                ),
+              ),
             ],
           ),
         ),
