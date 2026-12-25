@@ -1,16 +1,22 @@
 package com.budget.tracker_app
 
+import android.app.job.JobInfo
+import android.app.job.JobParameters
+import android.app.job.JobScheduler
+import android.app.job.JobService
 import android.content.BroadcastReceiver
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.PersistableBundle
 import android.provider.Telephony
 import io.flutter.FlutterInjector
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.embedding.engine.dart.DartExecutor
-import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 
 /** Hands bank SMS alerts to lib/struct/bankMessages/bankMessageService.dart */
@@ -59,85 +65,121 @@ class BankMessageReceiver : BroadcastReceiver() {
         // Long messages arrive in parts. The inbox stores the time of arrival,
         // so use that here too instead of the network's timestamp.
         val now = System.currentTimeMillis()
-        val messages = Telephony.Sms.Intents.getMessagesFromIntent(intent)
+        Telephony.Sms.Intents.getMessagesFromIntent(intent)
             .orEmpty()
             .filterNotNull()
             .groupBy { it.originatingAddress ?: "" }
-            .map { (sender, parts) ->
-                mapOf(
-                    "sender" to sender,
-                    "body" to parts.joinToString("") { it.messageBody ?: "" },
-                    "date" to now
-                )
+            .forEach { (sender, parts) ->
+                val body = parts.joinToString("") { it.messageBody ?: "" }
+                val appChannel = BankMessages.appChannel
+                if (appChannel != null) {
+                    appChannel.invokeMethod(
+                        "onMessages",
+                        listOf(mapOf("sender" to sender, "body" to body, "date" to now))
+                    )
+                } else {
+                    BankMessageJob.schedule(context, sender, body, now)
+                }
             }
-        if (messages.isEmpty()) return
+    }
+}
 
-        val appChannel = BankMessages.appChannel
-        if (appChannel != null) {
-            appChannel.invokeMethod("onMessages", messages)
-        } else {
-            runInBackground(context.applicationContext, messages, goAsync())
-        }
+/**
+ * Handles messages while the app is closed. A receiver has to finish within 10
+ * seconds, which starting Flutter can exceed on a slow or busy phone. A job has
+ * the time, and Android runs it again if it was interrupted.
+ */
+class BankMessageJob : JobService() {
+    private val waiting = mutableListOf<JobParameters>()
+    private var running = listOf<JobParameters>()
+    private var engine: FlutterEngine? = null
+
+    override fun onStartJob(params: JobParameters): Boolean {
+        waiting.add(params)
+        startNext()
+        return true
     }
 
-    private fun runInBackground(
-        context: Context,
-        messages: List<Map<String, Any?>>,
-        pending: PendingResult
-    ) {
-        val handler = Handler(Looper.getMainLooper())
-        var engine: FlutterEngine? = null
-        var released = false
-        val release = Runnable {
-            if (!released) {
-                released = true
-                pending.finish()
-            }
-        }
-        val stop = Runnable {
-            engine?.destroy()
-            engine = null
-        }
-        // Android kills the app if a receiver takes over 10 seconds. This
-        // normally takes one or two. If it's slower, let go of the receiver and
-        // carry on. Should Android end the app before it's done, the message is
-        // read from the inbox when the app is next opened.
-        handler.postDelayed(release, 7_000)
-        handler.postDelayed(stop, 60_000)
+    override fun onStopJob(params: JobParameters): Boolean {
+        waiting.removeAll { it.jobId == params.jobId }
+        running = running.filter { it.jobId != params.jobId }
+        return true
+    }
+
+    override fun onDestroy() {
+        stopEngine()
+        super.onDestroy()
+    }
+
+    /** One engine at a time, so that two messages can't be added at once */
+    private fun startNext() {
+        if (engine != null || waiting.isEmpty()) return
+        running = waiting.toList()
+        waiting.clear()
 
         val loader = FlutterInjector.instance().flutterLoader()
-        loader.startInitialization(context)
-        loader.ensureInitializationCompleteAsync(context, null, handler) {
-            engine = FlutterEngine(context).also { start(it, messages) {
-                handler.removeCallbacks(stop)
-                handler.post(stop)
-                release.run()
-            } }
-        }
-    }
-
-    private fun start(
-        engine: FlutterEngine,
-        messages: List<Map<String, Any?>>,
-        onDone: () -> Unit
-    ) {
+        loader.startInitialization(applicationContext)
+        loader.ensureInitializationComplete(applicationContext, null)
+        val engine = FlutterEngine(applicationContext)
+        this.engine = engine
         MethodChannel(engine.dartExecutor.binaryMessenger, BankMessages.CHANNEL)
-            .setMethodCallHandler { call: MethodCall, result: MethodChannel.Result ->
+            .setMethodCallHandler { call, result ->
                 when (call.method) {
-                    "takePending" -> result.success(messages)
+                    "takePending" -> result.success(running.map {
+                        mapOf(
+                            "sender" to it.extras.getString("sender"),
+                            "body" to it.extras.getString("body"),
+                            "date" to it.extras.getLong("date")
+                        )
+                    })
                     "backgroundDone" -> {
                         result.success(null)
-                        onDone()
+                        val failed = call.arguments == false
+                        Handler(Looper.getMainLooper()).post {
+                            stopEngine()
+                            running.forEach { jobFinished(it, failed) }
+                            running = listOf()
+                            startNext()
+                        }
                     }
                     else -> result.notImplemented()
                 }
             }
         engine.dartExecutor.executeDartEntrypoint(
             DartExecutor.DartEntrypoint(
-                FlutterInjector.instance().flutterLoader().findAppBundlePath(),
+                loader.findAppBundlePath(),
                 "package:budget/struct/bankMessages/bankMessageService.dart",
                 "bankMessagesBackgroundMain"
             )
         )
+    }
+
+    private fun stopEngine() {
+        engine?.destroy()
+        engine = null
+    }
+
+    companion object {
+        fun schedule(context: Context, sender: String, body: String, date: Long) {
+            val extras = PersistableBundle().apply {
+                putString("sender", sender)
+                putString("body", body)
+                putLong("date", date)
+            }
+            // Every message is its own job, a repeated id would replace the last one
+            val id = 500_000 + ((date + body.hashCode()) and 0xFFFFFF).toInt()
+            val job = JobInfo.Builder(id, ComponentName(context, BankMessageJob::class.java))
+                .setExtras(extras)
+            if (Build.VERSION.SDK_INT >= 31) job.setExpedited(true)
+            else job.setOverrideDeadline(0)
+            val scheduler =
+                context.getSystemService(Context.JOB_SCHEDULER_SERVICE) as JobScheduler
+            if (scheduler.schedule(job.build()) != JobScheduler.RESULT_SUCCESS &&
+                Build.VERSION.SDK_INT >= 31
+            ) {
+                // Out of expedited time for now
+                scheduler.schedule(job.setExpedited(false).setOverrideDeadline(0).build())
+            }
+        }
     }
 }

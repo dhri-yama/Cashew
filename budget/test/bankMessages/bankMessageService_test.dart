@@ -181,6 +181,7 @@ void main() {
     // Typed, with a typing mistake
     await handleNotificationAction(pk, "edit", " dinning");
     expect((await latest(added)).categoryFk, "1");
+    expect((await latest(added)).name, "Dining");
 
     // A category that doesn't exist yet
     await handleNotificationAction(pk, "edit", "night snacks");

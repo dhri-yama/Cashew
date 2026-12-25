@@ -101,6 +101,9 @@
                 <action android:name="android.provider.Telephony.SMS_RECEIVED" />
             </intent-filter>
         </receiver>
+        <service android:name=".BankMessageJob"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
         <receiver android:name="PlusWidgetProvider"
             android:exported="true" android:label="Transaction Shortcut">
             <intent-filter>

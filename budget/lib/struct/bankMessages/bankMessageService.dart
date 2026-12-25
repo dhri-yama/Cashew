@@ -134,12 +134,13 @@ List<BankMessage> _decodeMessages(dynamic messages) => [
         )
     ];
 
-/// Started by BankMessageReceiver.kt when a message arrives while the app is
-/// closed. Runs without any UI.
+/// Started by BankMessageJob in BankMessages.kt when a message arrives while the
+/// app is closed. Runs without any UI.
 @pragma("vm:entry-point")
 Future<void> bankMessagesBackgroundMain() async {
   WidgetsFlutterBinding.ensureInitialized();
   DartPluginRegistrant.ensureInitialized();
+  bool success = false;
   try {
     dynamic messages = await _channel.invokeMethod("takePending");
     await _withoutApp(() async {
@@ -151,11 +152,12 @@ Future<void> bankMessagesBackgroundMain() async {
       );
       await addFromBankMessages(_decodeMessages(messages));
     });
+    success = true;
   } catch (e) {
-    // The message is still in the inbox, it's added when the app is next opened
     print("Error adding from bank message: " + e.toString());
   } finally {
-    await _channel.invokeMethod("backgroundDone");
+    // Android tries again later if it failed
+    await _channel.invokeMethod("backgroundDone", success);
   }
 }
 
@@ -677,9 +679,13 @@ Future<void> handleNotificationAction(
 
 Future<Transaction> relabelTransaction(
     Transaction transaction, TransactionCategory category) async {
+  TransactionCategory? previous = await database.getCategoryInstanceOrNull(
+      transaction.subCategoryFk ?? transaction.categoryFk);
+  // A UPI ID says nothing, so the label is used as the title too
+  bool titleFollowsLabel =
+      transaction.name.contains("@") || transaction.name == previous?.name;
   await database.createOrUpdateTransaction(transaction.copyWith(
-    // A UPI ID says nothing, so use the label as the title too
-    name: transaction.name.contains("@") ? category.name : transaction.name,
+    name: titleFollowsLabel ? category.name : transaction.name,
     categoryFk: category.mainCategoryPk ?? category.categoryPk,
     subCategoryFk:
         Value(category.mainCategoryPk == null ? null : category.categoryPk),
