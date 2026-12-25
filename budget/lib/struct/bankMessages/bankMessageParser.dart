@@ -1,3 +1,5 @@
+import 'package:budget/struct/bankMessages/appPaymentParser.dart';
+
 // Turns a bank's SMS alert into a structured transaction.
 // Pure Dart with no Flutter or database dependencies, so it can be unit tested.
 
@@ -117,6 +119,7 @@ final RegExp _incoming = RegExp(
 );
 
 ParsedBankMessage? parseBankMessage(BankMessage message) {
+  if (isFromApp(message)) return parseAppPayment(message);
   if (senderHeader(message.sender) == null) return null;
   String body = message.body.replaceAll("\r", "").trim();
   if (!isKnownBank(message.sender) && !_ownAccountMoved.hasMatch(body))

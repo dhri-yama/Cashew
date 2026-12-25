@@ -6,6 +6,7 @@ import 'dart:ui';
 
 import 'package:budget/database/tables.dart';
 import 'package:budget/functions.dart';
+import 'package:budget/struct/bankMessages/appPaymentParser.dart';
 import 'package:budget/struct/bankMessages/bankMessageParser.dart';
 import 'package:budget/struct/bankMessages/categoryPredictor.dart';
 import 'package:budget/struct/bankMessages/knownShops.dart';
@@ -23,6 +24,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:timezone/timezone.dart' as tz;
 
+part 'appPayments.dart';
 part 'orderQuestions.dart';
 
 // Adds transactions from the bank's SMS alerts and labels them.
@@ -243,10 +245,14 @@ Future<List<FoundPayment>> findPaymentsBetween(
 Future<List<(BankMessage, ParsedBankMessage?)>> previewBankMessages(
     DateTime since) async {
   return [
-    for (BankMessage message in (await _readInbox(since)).reversed)
+    for (BankMessage message in [
+      ...await _readInbox(since),
+      ..._recentAppNotifications(),
+    ]..sort((a, b) => b.date.compareTo(a.date)))
       if (parseBankMessage(message) case ParsedBankMessage parsed)
         (message, parsed)
-      else if (isKnownBank(message.sender) && mentionsAmount(message.body))
+      else if (isFromApp(message) ||
+          isKnownBank(message.sender) && mentionsAmount(message.body))
         (message, null)
   ];
 }
@@ -320,6 +326,7 @@ Future<List<AddedBankTransaction>> addFromBankMessages(
       // Oldest first, so later messages learn from earlier ones
       for (BankMessage message in [...messages]
         ..sort((a, b) => a.date.compareTo(b.date))) {
+        if (isFromApp(message)) await _rememberAppNotification(message);
         AddedBankTransaction? result =
             await _addFromBankMessage(message, evenIfAdded: evenIfAdded);
         if (result == null) {
@@ -351,12 +358,18 @@ Future<AddedBankTransaction?> _addFromBankMessage(BankMessage message,
     for (TransactionCategory category in categories)
       category.categoryPk: category
   };
-  String? payee = parsed.isCashWithdrawal ? "Cash withdrawal" : parsed.payee;
+  String? payee = parsed.isCashWithdrawal
+      ? "Cash withdrawal"
+      : parsed.payee ??
+          // Wallets don't always say who was paid, but the shop just wrote
+          (isFromApp(message) ? _shopOfRecentOrder(parsed) : null);
   KnownShop? shop = payee == null ? null : findKnownShop(payee);
   String note = _notePrefix +
       (payee ?? "unknown payee") +
       (parsed.reference == null ? "" : "\nRef " + parsed.reference!);
-  if (await _findAddedFromOrder(parsed, payee, note) != null) {
+  if (isFromApp(message)) note += _appNote;
+  if (await _mergeWithOtherSource(message, parsed, payee, note) ||
+      await _findAddedFromOrder(parsed, payee, note) != null) {
     await _markSeen(message, parsed);
     return null;
   }

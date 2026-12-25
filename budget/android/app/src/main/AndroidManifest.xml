@@ -17,6 +17,11 @@
   <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"/>
   <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"/>
   <queries>
+    <!-- Wallets whose payment notifications can be read -->
+    <package android:name="in.amazon.mShop.android.shopping" />
+    <package android:name="net.one97.paytm" />
+    <package android:name="com.phonepe.app" />
+    <package android:name="com.mobikwik_new" />
     <!-- If your app opens https URLs -->
     <intent>
       <action android:name="android.intent.action.VIEW" />
@@ -97,7 +102,7 @@
                 <action android:name="com.htc.intent.action.QUICKBOOT_POWERON"/>
             </intent-filter>
         </receiver>
-        <service android:label="notifications" android:name="notification.listener.service.NotificationListener"
+        <service android:label="Kishmish payment notifications" android:name=".PaymentNotificationListener"
           android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE" android:exported="true">
             <intent-filter>
                 <action android:name="android.service.notification.NotificationListenerService" />

@@ -32,6 +32,9 @@ class _BankMessagesPageState extends State<BankMessagesPage>
   bool locationDenied = false;
   String locationAccess = "always";
   bool batteryUnrestricted = true;
+  List<PaymentApp> paymentApps = [];
+  Set<String> pickedApps = {};
+  bool notificationAccess = false;
 
   @override
   void initState() {
@@ -55,10 +58,16 @@ class _BankMessagesPageState extends State<BankMessagesPage>
   Future<void> checkAccess() async {
     String access = await getLocationAccess();
     bool unrestricted = await isBatteryUnrestricted();
+    List<PaymentApp> apps = await getPaymentApps();
+    Set<String> picked = await getPickedPaymentApps();
+    bool canReadNotifications = await hasNotificationAccess();
     if (mounted)
       setState(() {
         locationAccess = access;
         batteryUnrestricted = unrestricted;
+        paymentApps = apps;
+        pickedApps = picked;
+        notificationAccess = canReadNotifications;
         if (access != "none") locationDenied = false;
       });
   }
@@ -77,6 +86,15 @@ class _BankMessagesPageState extends State<BankMessagesPage>
         locationAccess = access;
       });
     return access != "none";
+  }
+
+  Future<bool> setReadApp(PaymentApp app, bool value) async {
+    Set<String> picked = {...pickedApps};
+    value ? picked.add(app.package) : picked.remove(app.package);
+    await pickPaymentApps(picked);
+    if (mounted) setState(() => pickedApps = picked);
+    if (value && !notificationAccess) await openNotificationAccess();
+    return true;
   }
 
   Future<void> forgetSavedPlaces() async {
@@ -202,6 +220,27 @@ class _BankMessagesPageState extends State<BankMessagesPage>
             icon: outlined ? Icons.delete_outlined : Icons.delete_rounded,
             onTap: forgetSavedPlaces,
           ),
+        if (enabled)
+          for (PaymentApp app in paymentApps)
+            SettingsContainerSwitch(
+              key: ValueKey(app.package),
+              title: "Read payments from ${app.name}",
+              description:
+                  "From its notifications, for payments your bank doesn't write about, such as from a wallet",
+              initialValue: pickedApps.contains(app.package),
+              onSwitched: (value) => setReadApp(app, value),
+              icon: outlined
+                  ? Icons.notifications_outlined
+                  : Icons.notifications_rounded,
+            ),
+        if (enabled && pickedApps.isNotEmpty && !notificationAccess)
+          SettingsContainer(
+            title: "Allow notification access",
+            description:
+                "Tap and turn it on for Kishmish. Android then shows it all notifications, but it only reads those of the apps chosen here. If it can't be turned on, open Kishmish's app info and choose \"Allow restricted settings\" from the menu in the top corner.",
+            icon: outlined ? Icons.lock_outlined : Icons.lock_rounded,
+            onTap: openNotificationAccess,
+          ),
         SettingsContainer(
           title: "Check how messages are read",
           description: "See the last 30 days without adding anything",
@@ -303,7 +342,10 @@ class BankMessagePreviewEntry extends StatelessWidget {
               ),
               SizedBox(height: 2),
               TextFont(
-                text: message.sender + ", " + getWordedDateShort(message.date),
+                text:
+                    message.sender.replaceFirst("app:", "Notification from ") +
+                        ", " +
+                        getWordedDateShort(message.date),
                 fontSize: 13,
                 textColor: getColor(context, "textLight"),
               ),

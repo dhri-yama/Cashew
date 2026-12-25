@@ -1,3 +1,4 @@
+import 'package:budget/struct/bankMessages/appPaymentParser.dart';
 import 'package:budget/struct/bankMessages/bankMessageParser.dart';
 import 'package:budget/struct/bankMessages/knownShops.dart';
 
@@ -93,6 +94,7 @@ final RegExp _amount = RegExp(
 ShopOrder? parseOrderMessage(BankMessage message) {
   String? header = senderHeader(message.sender);
   if (header == null ||
+      isFromApp(message) ||
       isKnownBank(message.sender) ||
       message.sender.trim().toUpperCase().endsWith("-G")) return null;
   // Links often contain words like "order"

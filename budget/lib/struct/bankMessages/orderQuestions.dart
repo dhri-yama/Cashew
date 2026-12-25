@@ -116,6 +116,8 @@ Future<void> _considerOrder(BankMessage message) async {
   if (payment != null) {
     question.state = OrderState.paidFromBank;
     question.transactionPk = payment.transactionPk;
+    if (order.shop != null && _payeeFromNote(payment.note) == null)
+      await _namePayee(payment, order.shop!);
   }
   await _saveOrderQuestions([question, ...orders]);
   if (payment == null) await _askAboutOrder(question, alert: true);
@@ -158,7 +160,7 @@ int _fit(Transaction payment, OrderQuestion order) {
     return sameAmount ? 4 : 3;
   // The payee can be a payment company nobody has heard of
   if (sameAmount) return 2;
-  return order.shop == null &&
+  return (order.shop == null || _payeeFromNote(payment.note) == null) &&
           payment.note.startsWith(_notePrefix) &&
           _shopNameOf(payment) == null &&
           !_mayBeWalletTopUp(payment) &&
