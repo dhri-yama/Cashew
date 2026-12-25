@@ -38,6 +38,7 @@ const String _notificationIcon = "notification_icon_android2";
 const String _appPortName = "bankMessagesApp";
 const String _categoryAction = "category:";
 const String _editAction = "edit";
+const String _rupees = "inr";
 const String needsLabelCategoryName = "Needs label";
 
 class AddedBankTransaction {
@@ -72,6 +73,7 @@ Future<void> initBankMessages() async {
       await addFromBankMessages(_decodeMessages(call.arguments));
   });
   _listenForNotificationActions();
+  await correctAccountCurrency();
   await scanMissedBankMessages();
 }
 
@@ -452,6 +454,12 @@ Future<CategoryPrediction?> _predict(
     return created;
   }
 
+  // Banks write the same for a purchase at Amazon and for money added to the
+  // Amazon Pay wallet, which may have been spent on groceries. So ask.
+  if (payee != null &&
+      !parsed.isIncome &&
+      lettersOf(payee).replaceAll(" ", "").contains("amazonpay")) return null;
+
   if (shop != null && !parsed.isIncome) {
     return CategoryPrediction(
       label: labelFor(await categoryFor(shop.type)),
@@ -568,15 +576,65 @@ Future<TransactionCategory> _fallbackCategory(
       .firstWhere((category) => category.name == needsLabelCategoryName);
 }
 
-/// An account whose name contains the last digits, otherwise the selected one
+/// The account in rupees whose name contains the last digits, otherwise the
+/// selected one
 Future<String> _walletFor(String? accountEnding) async {
+  List<TransactionWallet> rupees = await _rupeeWallets();
   if (accountEnding != null) {
-    for (TransactionWallet wallet in await database.getAllWallets()) {
+    for (TransactionWallet wallet in rupees) {
       if (RegExp(r"(?<!\d)" + accountEnding + r"(?!\d)").hasMatch(wallet.name))
         return wallet.walletPk;
     }
   }
-  return appStateSettings["selectedWalletPk"] ?? "0";
+  String? selected = appStateSettings["selectedWalletPk"];
+  return (rupees.where((wallet) => wallet.walletPk == selected).firstOrNull ??
+          rupees.first)
+      .walletPk;
+}
+
+Future<List<TransactionWallet>> _rupeeWallets() async {
+  Future<List<TransactionWallet>> find() async =>
+      (await database.getAllWallets())
+          .where((wallet) => wallet.currency == _rupees)
+          .toList();
+  await correctAccountCurrency(evenIfEmpty: true);
+  List<TransactionWallet> rupees = await find();
+  if (rupees.isNotEmpty) return rupees;
+  // The selected account is really used in another currency
+  await database.createOrUpdateWallet(
+    insert: true,
+    TransactionWallet(
+      walletPk: "-1",
+      name: "Bank (rupees)",
+      dateCreated: DateTime.now(),
+      order: (await database.getAllWallets()).length,
+      currency: _rupees,
+      dateTimeModified: null,
+      decimals: 2,
+    ),
+  );
+  return await find();
+}
+
+/// Messages are only read if the amount is in rupees, but the app gives the
+/// first account the currency of the phone's region, often dollars. If there
+/// is no account in rupees and the selected one only has payments from bank
+/// messages, it is changed to rupees. The amounts stay as they are.
+Future<void> correctAccountCurrency({bool evenIfEmpty = false}) async {
+  List<TransactionWallet> wallets = await database.getAllWallets();
+  if (wallets.any((wallet) => wallet.currency == _rupees)) return;
+  TransactionWallet? selected = wallets
+      .where((wallet) =>
+          wallet.walletPk == (appStateSettings["selectedWalletPk"] ?? "0"))
+      .firstOrNull;
+  if (selected == null) return;
+  List<Transaction> inAccount = await (database.select(database.transactions)
+        ..where((t) => t.walletFk.equals(selected.walletPk)))
+      .get();
+  if (inAccount.isEmpty && !evenIfEmpty) return;
+  if (inAccount.any((t) => !t.note.startsWith(_notePrefix))) return;
+  await database
+      .createOrUpdateWallet(selected.copyWith(currency: Value(_rupees)));
 }
 
 // ---- Remembering what was added ----

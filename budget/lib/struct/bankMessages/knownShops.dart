@@ -161,7 +161,45 @@ KnownShop? findKnownShop(String payee) {
     bool found = key.length <= 4 ? name.contains(" $key ") : name.contains(key);
     if (found) return shop;
   }
-  return null;
+  return _findShortenedBrand(payee);
+}
+
+final List<(String, KnownShop)> _brandKeys = [
+  for (var MapEntry(key: type, value: brands) in knownBrands.entries)
+    for (var MapEntry(key: name, value: keys) in brands.entries)
+      for (String key in keys.split("|")) (key.trim(), KnownShop(type, name)),
+];
+
+/// Banks cut names off and add numbers: "MAKEMYTR9875011" is MakeMyTrip. Only
+/// if most of the name is there, it stops inside a word ("Reliance" could be
+/// anything) and no other brand starts the same way.
+KnownShop? _findShortenedBrand(String payee) {
+  String start = lettersOf(payee.trim().split(RegExp(r"(?<=[A-Za-z])\d")).first)
+      .replaceAll(" ", "");
+  if (start.length < 6) return null;
+  KnownShop? found;
+  bool isClear = false;
+  for (var (key, shop) in _brandKeys) {
+    String joined = key.replaceAll(" ", "");
+    if (!joined.startsWith(start)) continue;
+    if (found != null && found.name != shop.name) return null;
+    found = shop;
+    if (start.length < joined.length * 0.7 ||
+        (start.length < joined.length && _endsAtWord(key, start.length)))
+      continue;
+    isClear = true;
+  }
+  return isClear ? found : null;
+}
+
+/// Whether the first letters of the name, not counting spaces, are whole words
+bool _endsAtWord(String name, int letters) {
+  int count = 0;
+  for (String word in name.split(" ")) {
+    count += word.length;
+    if (count >= letters) return count == letters;
+  }
+  return true;
 }
 
 /// The index in [categoryNames] that suits this type of shop, or null

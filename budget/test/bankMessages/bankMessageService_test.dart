@@ -38,6 +38,7 @@ void main() {
       await database.into(database.wallets).insert(WalletsCompanion.insert(
           walletPk: Value(pk),
           name: pk == "0" ? "Main" : "Salary 5678",
+          currency: Value("inr"),
           order: int.parse(pk)));
     for (var (pk, name, income) in [
       ("1", "Dining", false),
@@ -111,6 +112,69 @@ void main() {
       expect((shop?.type, shop?.name), expected, reason: payee);
     });
     expect(findKnownShop("Delicious Corner"), isNull);
+  });
+
+  test("names that the bank cut off are recognised", () {
+    const Map<String, String?> payees = {
+      "MAKEMYTR9875011": "MakeMyTrip",
+      "MAKEMYTRIP INDIA PVT LTD": "MakeMyTrip",
+      "MAKEMYTRI": "MakeMyTrip",
+      "BOOKMYSH": "BookMyShow",
+      // Too short, or a different name
+      "MAKEM": null,
+      "Reliance": null,
+      "Forever 21": null,
+      "MAKHAN SINGH": null,
+      "SURESH KUMAR": null,
+    };
+    payees.forEach((payee, name) =>
+        expect(findKnownShop(payee)?.name, name, reason: payee));
+    expect(findKnownShop("MAKEMYTR9875011")!.type, ShopType.travel);
+  });
+
+  Future<List<String?>> currencies() async =>
+      [for (var wallet in await database.getAllWallets()) wallet.currency];
+  Future<void> setCurrency(String currency) => database
+      .update(database.wallets)
+      .write(WalletsCompanion(currency: Value(currency)));
+
+  test("payments are in rupees although the app started in dollars", () async {
+    await setCurrency("usd");
+    AddedBankTransaction added = await add(pay("SWIGGY", 240, night));
+    expect(added.transaction.walletFk, "0");
+    expect(added.transaction.amount, -240);
+    expect(await currencies(), ["inr", "usd"]);
+  });
+
+  test("payments that were already added in dollars are corrected", () async {
+    await add(pay("SWIGGY", 240, night));
+    await setCurrency("usd");
+    await correctAccountCurrency();
+    expect(await currencies(), ["inr", "usd"]);
+    expect((await database.select(database.transactions).get()).single.amount,
+        -240);
+  });
+
+  test("an account really used in dollars is left alone", () async {
+    AddedBankTransaction own = await add(pay("SWIGGY", 240, night));
+    await database.createOrUpdateTransaction(
+        own.transaction.copyWith(note: "Lunch in New York"));
+    await setCurrency("usd");
+    await correctAccountCurrency();
+    expect(await currencies(), ["usd", "usd"]);
+    AddedBankTransaction added = await add(pay("ZOMATO", 90, night));
+    expect(await currencies(), ["usd", "usd", "inr"]);
+    expect(added.transaction.walletFk,
+        (await database.getAllWallets()).last.walletPk);
+    await add(pay("ZOMATO", 95, night));
+    expect((await currencies()).length, 3);
+  });
+
+  test("a top-up of Amazon Pay isn't taken for shopping", () async {
+    for (String payee in ["AMAZON PAY", "Amazon Pay India", "amazonpay@apl"])
+      expect((await add(pay(payee, 500, night))).category.name,
+          needsLabelCategoryName);
+    expect(findKnownShop("AMAZON")?.type, ShopType.shopping);
   });
 
   test("a payee is remembered after one label", () async {
