@@ -295,7 +295,7 @@ void main() {
       expect(receipt.move, OwnMove.cardBill);
       expect((await all()).map((t) => (t.name, t.categoryFk)).toSet(),
           {("Credit card bill", "0")});
-      expect(describeAdded(receipt).title, "₹4515 credit card bill paid");
+      expect(describeAdded(receipt).title, "₹4,515 credit card bill paid");
     });
 
     test("typing transfer in the notification, and changing it back", () async {

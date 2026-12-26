@@ -237,7 +237,7 @@ class _FriendsPageState extends State<FriendsPage> {
             title: "Connected as ${splitwiseMe()?.name ?? ""}",
             subtitle: lastSplitwiseSync == null
                 ? null
-                : "Last checked ${getWordedDateShortMore(lastSplitwiseSync!, includeTime: true)}",
+                : "Last checked ${getWordedDateShortMore(lastSplitwiseSync!, includeTimeIfToday: true)}",
             icon: Icons.link_rounded,
             onTap: () => pushRoute(context, ConnectSplitwisePage()),
           ),
@@ -262,14 +262,15 @@ class SplitEntry extends StatelessWidget {
     bool isWaiting = split.status != SplitStatus.posted;
     return SplitRow(
       title: split.isPayback ? paybackTitle(split) : split.description,
-      subtitle: [
-        splitDate(split),
-        if (details != null)
-          details!
-        else if (!split.isPayback)
-          "your share of ${money(split.cost, split.currency)}",
-        if (isWaiting) statusText(split),
-      ].join(", "),
+      // The reason of a failure is what matters, so it isn't cut off
+      subtitle: (isWaiting ? "${statusText(split)}\n" : "") +
+          [
+            splitDate(split),
+            if (details != null)
+              details!
+            else if (!split.isPayback)
+              "your share of ${money(split.cost, split.currency)}",
+          ].join(", "),
       icon: split.isPayback
           ? Icons.payments_rounded
           : isWaiting

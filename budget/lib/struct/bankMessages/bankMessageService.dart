@@ -20,6 +20,7 @@ import 'package:budget/struct/languageMap.dart';
 import 'package:budget/struct/notificationsGlobal.dart';
 import 'package:budget/struct/settings.dart';
 import 'package:budget/struct/splitwise/splitService.dart';
+import 'package:intl/intl.dart' show NumberFormat;
 import 'package:drift/drift.dart' hide Column;
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
@@ -1113,8 +1114,11 @@ Future<Place?> _findPlace(DateTime messageDate) async {
 
 String formatRupees(double value) => _formatRupees(value);
 
+// Grouped like on the app's other pages
 String _formatRupees(double value) =>
-    "₹" + value.toStringAsFixed(value == value.roundToDouble() ? 0 : 2);
+    "₹" +
+    NumberFormat(value == value.roundToDouble() ? "#,##0" : "#,##0.00", "en")
+        .format(value);
 
 String describeParsedBankMessage(ParsedBankMessage parsed) {
   if (parsed.ownMove == OwnMove.cardBill)
