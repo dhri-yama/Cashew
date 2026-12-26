@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Android 11 and older. Where payments were made never leaves the phone. -->
+<!-- Android 11 and older. Where payments were made never leaves the phone,
+     and neither does the key to the Splitwise account. -->
 <full-backup-content>
     <exclude domain="file" path="bank_message_places.json" />
+    <exclude domain="sharedpref" path="FlutterSecureStorage.xml" />
 </full-backup-content>

@@ -2,7 +2,7 @@ import 'package:budget/database/generatePreviewData.dart';
 import 'package:budget/database/tables.dart';
 import 'package:budget/functions.dart';
 import 'package:budget/struct/bankMessages/bankMessageService.dart'
-    show isFromMessage;
+    show isFromMessage, isSplitPayment;
 import 'package:budget/widgets/transactionMessagePopup.dart';
 import 'package:budget/pages/addBudgetPage.dart';
 import 'package:budget/pages/addCategoryPage.dart';
@@ -13,6 +13,9 @@ import 'package:budget/pages/editWalletsPage.dart';
 import 'package:budget/pages/premiumPage.dart';
 import 'package:budget/pages/settingsPage.dart';
 import 'package:budget/pages/sharedBudgetSettings.dart';
+import 'package:budget/pages/splitPage.dart';
+import 'package:budget/struct/splitwise/splitService.dart';
+import 'package:budget/struct/splitwise/splitMath.dart' show toCents;
 import 'package:budget/pages/transactionsListPage.dart';
 import 'package:budget/struct/databaseGlobal.dart';
 import 'package:budget/struct/navBarIconsData.dart';
@@ -951,6 +954,12 @@ class _AddTransactionPageState extends State<AddTransactionPage>
   }
 
   selectAmountPopup({VoidCallback? next, String? nextLabel}) async {
+    // The amount is the user's share, so it changes with the split
+    if (widget.transaction != null && isSplitPayment(widget.transaction!)) {
+      if (await openSplitFor(context, widget.transaction!) && mounted)
+        popRoute(context);
+      return;
+    }
     await openBottomSheet(
       context,
       fullSnap: true,
@@ -4283,6 +4292,71 @@ class LinkInNotes extends StatelessWidget {
   }
 }
 
+/// To split a payment with friends, or to see how it is split
+class TransactionSplitLink extends StatefulWidget {
+  const TransactionSplitLink({required this.transaction, super.key});
+  final Transaction transaction;
+
+  @override
+  State<TransactionSplitLink> createState() => _TransactionSplitLinkState();
+}
+
+class _TransactionSplitLinkState extends State<TransactionSplitLink> {
+  late final Stream<Split?> split =
+      watchSplitOf(widget.transaction.transactionPk);
+
+  @override
+  Widget build(BuildContext context) {
+    return StreamBuilder<Split?>(
+      stream: split,
+      builder: (context, snapshot) {
+        Split? split = snapshot.data;
+        if (snapshot.connectionState == ConnectionState.waiting ||
+            split == null && !canBeSplit(widget.transaction))
+          return SizedBox.shrink();
+        return Column(
+          children: [
+            LinkInNotes(
+              color: (appStateSettings["materialYou"]
+                  ? Theme.of(context).colorScheme.secondaryContainer
+                  : getColor(context, "canvasContainer")),
+              link: split == null
+                  ? "Split with friends"
+                  : split.isPayback
+                      ? paybackTitle(split)
+                      : toCents(split.myPaid) == 0
+                          ? "Your share of ${money(split.cost, split.currency)}"
+                          : "${money(split.myPaid, split.currency)} paid, split with friends",
+              iconData: appStateSettings["outlinedIcons"]
+                  ? Icons.group_outlined
+                  : Icons.group_rounded,
+              iconDataAfter: appStateSettings["outlinedIcons"]
+                  ? Icons.chevron_right_outlined
+                  : Icons.chevron_right_rounded,
+              onTap: () async {
+                // This page still has the amount from before
+                if (await openSplitFor(context, widget.transaction) &&
+                    context.mounted) popRoute(context);
+              },
+            ),
+            HorizontalBreak(
+              padding: EdgeInsetsDirectional.zero,
+              color: appStateSettings["materialYou"]
+                  ? dynamicPastel(
+                      context,
+                      Theme.of(context).colorScheme.secondaryContainer,
+                      amount: 0.1,
+                      inverse: true,
+                    )
+                  : getColor(context, "lightDarkAccent"),
+            ),
+          ],
+        );
+      },
+    );
+  }
+}
+
 class TransactionNotesTextInput extends StatefulWidget {
   const TransactionNotesTextInput({
     required this.noteInputController,
@@ -4362,6 +4436,8 @@ class _TransactionNotesTextInputState extends State<TransactionNotesTextInput> {
           getPlatform() == PlatformOS.isIOS ? 8 : 15),
       child: Column(
         children: [
+          if (widget.transaction != null)
+            TransactionSplitLink(transaction: widget.transaction!),
           if (widget.transaction != null &&
               isFromMessage(widget.transaction!) &&
               getPlatform(ignoreEmulation: true) == PlatformOS.isAndroid) ...[

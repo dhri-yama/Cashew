@@ -232,7 +232,7 @@ Future<Transaction?> _findOtherSide(
   for (Transaction other in nearby) {
     String? otherPayee = _payeeFromNote(other.note);
     _Side otherSide = _Side(
-      amount: other.amount.abs(),
+      amount: paidAmount(other),
       isIncome: other.income,
       date: other.dateCreated,
       payee: otherPayee,
@@ -261,7 +261,7 @@ Future<Transaction?> _findBillPayment(ParsedBankMessage receipt) async {
                     receipt.date.subtract(Duration(days: 3)),
                     receipt.date.add(Duration(hours: 1)))))
           .get())
-      .where((t) => (t.amount.abs() - receipt.amount).abs() < 0.005)
+      .where((t) => (paidAmount(t) - receipt.amount).abs() < 0.005)
       .toList();
   if (sameAmount.any((t) => t.categoryFk == _notCounted)) return null;
   List<Transaction> possible = sameAmount.where((t) {
@@ -363,7 +363,8 @@ Future<List<PaymentCorrection>> findCorrections() async {
     if (reference != null)
       (byReference["$reference:${transaction.income}"] ??= []).add(transaction);
     else
-      (withoutReference[cents(transaction.amount)] ??= []).add(transaction);
+      (withoutReference[cents(paidAmount(transaction))] ??= [])
+          .add(transaction);
   }
 
   List<(ParsedBankMessage, _Side, Transaction?)> payments = [];
@@ -467,39 +468,28 @@ Future<void> applyCorrections(
   List<PaymentCorrection> corrections, {
   required Set<PaymentCorrection> uncounted,
   required bool moveToAccounts,
-}) {
-  Completer<void> completer = Completer();
-  // Not while a message is being handled
-  _queue = _queue.then((_) async {
-    try {
-      // In one step: all or nothing, and the app's screens update only once
-      await database.transaction(() async {
-        // Oldest first, so the accounts are created in the order of use
-        for (PaymentCorrection correction in corrections.reversed) {
-          Transaction transaction = await database
-              .getTransactionFromPk(correction.transaction.transactionPk);
-          if (moveToAccounts && correction.accountName != null) {
-            transaction = transaction.copyWith(
-              walletFk: await _accountFor(correction.parsed),
-              note: _accountIn(transaction.note) != null
-                  ? null
-                  : transaction.note +
-                      _accountLine +
-                      correction.parsed.account!.name,
-            );
-            await database.createOrUpdateTransaction(transaction);
+}) =>
+    // In one step: all or nothing, and the app's screens update only once
+    inMessageQueue(() => database.transaction(() async {
+          // Oldest first, so the accounts are created in the order of use
+          for (PaymentCorrection correction in corrections.reversed) {
+            Transaction transaction = await database
+                .getTransactionFromPk(correction.transaction.transactionPk);
+            if (moveToAccounts && correction.accountName != null) {
+              transaction = transaction.copyWith(
+                walletFk: await _accountFor(correction.parsed),
+                note: _accountIn(transaction.note) != null
+                    ? null
+                    : transaction.note +
+                        _accountLine +
+                        correction.parsed.account!.name,
+              );
+              await database.createOrUpdateTransaction(transaction);
+            }
+            if (correction.move != null && uncounted.contains(correction))
+              await _markAsOwnMove(transaction, correction.move!);
           }
-          if (correction.move != null && uncounted.contains(correction))
-            await _markAsOwnMove(transaction, correction.move!);
-        }
-      });
-      completer.complete();
-    } catch (e, stackTrace) {
-      completer.completeError(e, stackTrace);
-    }
-  });
-  return completer.future;
-}
+        }));
 
 // ---- The message of a transaction ----
 
@@ -517,7 +507,7 @@ Future<BankMessage?> findMessageOf(Transaction transaction) async {
     if (reference != null && parsed.reference != null)
       return parsed.reference == reference;
     // The user may have changed the amount, but then only the time is left
-    return (parsed.amount - transaction.amount.abs()).abs() < 0.005;
+    return (parsed.amount - paidAmount(transaction)).abs() < 0.005;
   }
 
   BankMessage? closest(Iterable<BankMessage> messages) {

@@ -19,6 +19,8 @@ import 'package:budget/struct/databaseGlobal.dart';
 import 'package:budget/struct/languageMap.dart';
 import 'package:budget/struct/notificationsGlobal.dart';
 import 'package:budget/struct/settings.dart';
+import 'package:budget/struct/splitwise/splitService.dart';
+import 'package:intl/intl.dart' show NumberFormat;
 import 'package:drift/drift.dart' hide Column;
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
@@ -48,6 +50,9 @@ const String _notificationIcon = "notification_icon_android2";
 const String _appPortName = "bankMessagesApp";
 const String _categoryAction = "category:";
 const String _editAction = "edit";
+const String _paybackAction = "payback:";
+const String _noPaybackAction = "noPayback";
+const String splitAction = "split";
 const String _rupees = "inr";
 const String needsLabelCategoryName = "Needs label";
 
@@ -59,6 +64,8 @@ class AddedBankTransaction {
     required this.prediction,
     this.move,
     this.otherSide,
+    this.split,
+    this.possiblePayback,
   });
   final Transaction transaction;
   final String? payee;
@@ -72,6 +79,12 @@ class AddedBankTransaction {
 
   /// The payment that was added before for the same move
   final Transaction? otherSide;
+
+  /// Set if it belongs to an expense or payback with friends
+  final Split? split;
+
+  /// Set if the user has to say whether it is a payback
+  final PaybackGuess? possiblePayback;
 }
 
 // ---- Receiving messages ----
@@ -89,6 +102,7 @@ Future<void> initBankMessages() async {
   _channel.setMethodCallHandler((call) async {
     if (call.method == "onMessages" && bankMessagesEnabled)
       await addFromBankMessages(_decodeMessages(call.arguments));
+    if (call.method == "syncSplitwise") await syncSplitwise();
   });
   _listenForNotificationActions();
   await correctAccountCurrency();
@@ -256,7 +270,7 @@ Future<List<FoundPayment>> findPaymentsBetween(
         parsed.reference == null &&
             addedWithoutReference.any((transaction) =>
                 transaction.income == parsed.isIncome &&
-                (transaction.amount.abs() - parsed.amount).abs() < 0.005 &&
+                (paidAmount(transaction) - parsed.amount).abs() < 0.005 &&
                 transaction.dateCreated.difference(parsed.date).abs() <
                     Duration(minutes: 5));
     if (wasAdded) {
@@ -264,7 +278,7 @@ Future<List<FoundPayment>> findPaymentsBetween(
     } else {
       int match = entered.indexWhere((transaction) =>
           transaction.income == parsed.isIncome &&
-          (transaction.amount.abs() - parsed.amount).abs() < 0.005 &&
+          (paidAmount(transaction) - parsed.amount).abs() < 0.005 &&
           transaction.dateCreated.difference(parsed.date).abs() <
               Duration(hours: 36));
       if (match != -1) {
@@ -321,7 +335,10 @@ Future<void> bankMessagesBackgroundMain() async {
             android: AndroidInitializationSettings(_notificationIcon)),
         onDidReceiveBackgroundNotificationResponse: onBackgroundNotification,
       );
-      await addFromBankMessages(_decodeMessages(messages));
+      if (messages is List && messages.isNotEmpty)
+        await addFromBankMessages(_decodeMessages(messages));
+      if (await _channel.invokeMethod("shouldSyncSplitwise") == true)
+        await syncSplitwise();
     });
     success = true;
   } catch (e) {
@@ -356,28 +373,35 @@ Future<List<AddedBankTransaction>> addFromBankMessages(
   bool notify = true,
   bool evenIfAdded = false,
 }) {
-  Completer<List<AddedBankTransaction>> completer = Completer();
-  _queue = _queue.then((_) async {
+  return inMessageQueue(() async {
     List<AddedBankTransaction> added = [];
-    try {
-      // May have been changed by the background process
-      await sharedPreferences.reload();
-      // Oldest first, so later messages learn from earlier ones
-      for (BankMessage message in [...messages]
-        ..sort((a, b) => a.date.compareTo(b.date))) {
-        if (isFromApp(message)) await _rememberAppNotification(message);
-        AddedBankTransaction? result =
-            await _addFromBankMessage(message, evenIfAdded: evenIfAdded);
-        if (result == null) {
-          // An older period being added shouldn't ask anything
-          if (notify && parseBankMessage(message) == null)
-            await _considerOrder(message);
-          continue;
-        }
-        added.add(result);
-        if (notify) await _notify(result);
+    // May have been changed by the background process
+    await sharedPreferences.reload();
+    // Oldest first, so later messages learn from earlier ones
+    for (BankMessage message in [...messages]
+      ..sort((a, b) => a.date.compareTo(b.date))) {
+      if (isFromApp(message)) await _rememberAppNotification(message);
+      AddedBankTransaction? result =
+          await _addFromBankMessage(message, evenIfAdded: evenIfAdded);
+      if (result == null) {
+        // An older period being added shouldn't ask anything
+        if (notify && parseBankMessage(message) == null)
+          await _considerOrder(message);
+        continue;
       }
-      completer.complete(added);
+      added.add(result);
+      if (notify) await _notify(result);
+    }
+    return added;
+  });
+}
+
+/// Runs when no message is being handled, and holds back new ones until then
+Future<T> inMessageQueue<T>(Future<T> Function() action) {
+  Completer<T> completer = Completer();
+  _queue = _queue.then((_) async {
+    try {
+      completer.complete(await action());
     } catch (e, stackTrace) {
       completer.completeError(e, stackTrace);
     }
@@ -468,9 +492,21 @@ Future<AddedBankTransaction?> _addFromBankMessage(BankMessage message,
   await _rememberAutomaticLabel(transaction);
   if (place != null) await _rememberPlace(transaction, place);
   await _settleOrderWith(transaction);
+
+  Split? split = await linkExpectedPayment(transaction);
+  PaybackGuess? payback = split != null || shop?.name != null
+      ? null
+      : await guessPayback(parsed, payee);
+  if (payback?.isCertain == true)
+    split = await linkPayback(transaction, payback!.friendId);
+  if (split != null)
+    transaction =
+        await database.getTransactionFromPk(transaction.transactionPk);
   return AddedBankTransaction(
     transaction: transaction,
     payee: payee,
+    split: split,
+    possiblePayback: split == null ? payback : null,
     category: categoriesByPk[prediction?.label.subCategoryPk] ?? category,
     prediction: prediction,
   );
@@ -676,21 +712,9 @@ Future<CategoryPrediction?> _predict(
     }
   }
 
-  // The app starts without a category for health, for example. Created when
-  // needed, because a habit would be a worse guess than what the shop sells.
   Future<TransactionCategory> categoryFor(ShopType type) async {
-    List<TransactionCategory> options = categories
-        .where((category) =>
-            !category.income && category.name != needsLabelCategoryName)
-        .toList();
-    int? index = findCategoryForShop(
-        type, options.map((category) => category.name).toList());
-    if (index != null) return options[index];
-    var (name, emoji) = categoryForNewType[type]!;
-    TransactionCategory created =
-        await _createCategory(name, emoji: emoji, income: false);
-    categoriesByPk[created.categoryPk] = created;
-    return created;
+    TransactionCategory category = await _categoryForType(type, categories);
+    return categoriesByPk[category.categoryPk] = category;
   }
 
   // Banks write the same for a purchase at Amazon and for money added to the
@@ -742,6 +766,88 @@ Future<(ShopType, double)?> _guessFromName(String payee) async {
   }
 }
 
+// What Splitwise calls its categories
+const Map<ShopType, String> _splitwiseCategories = {
+  ShopType.dining: r"dining|restaurant|liquor|food and drink",
+  ShopType.groceries: r"grocer|household supplies|cleaning",
+  ShopType.entertainment: r"games|movies|music|sports|entertainment",
+  ShopType.bills:
+      r"rent|mortgage|electricity|heat|gas$|water|trash|tv/phone|internet|utilities|services|maintenance",
+  ShopType.transit: r"taxi|bus/train|car|parking|gas/fuel|bicycle",
+  ShopType.travel: r"hotel|plane|transportation",
+  ShopType.shopping: r"clothing|electronics|furniture|gifts",
+  ShopType.health: r"medical",
+  ShopType.education: r"education",
+};
+
+/// The category for an expense that a friend paid, from its description
+Future<TransactionCategory> guessCategory(
+  String description, {
+  required double amount,
+  required DateTime date,
+  String? splitwiseCategory,
+}) async {
+  List<TransactionCategory> categories =
+      await database.getAllCategories(includeSubCategories: true);
+  Map<String, TransactionCategory> categoriesByPk = {
+    for (TransactionCategory category in categories)
+      category.categoryPk: category
+  };
+  CategoryPrediction? prediction = await _predict(
+    ParsedBankMessage(
+      amount: amount,
+      isIncome: false,
+      payee: description,
+      reference: null,
+      accountEnding: null,
+      date: date,
+    ),
+    description,
+    findKnownShop(description),
+    null,
+    categories,
+    categoriesByPk,
+  );
+  TransactionCategory? guess = categoriesByPk[
+      prediction?.label.subCategoryPk ?? prediction?.label.categoryPk];
+  bool isKnown = [
+    PredictionReason.payeeHistory,
+    PredictionReason.savedTitle,
+    PredictionReason.knownShop
+  ].contains(prediction?.reason);
+  if (guess != null && isKnown) return guess;
+  for (MapEntry<ShopType, String> entry in _splitwiseCategories.entries) {
+    if (splitwiseCategory == null ||
+        !RegExp(r"\b(?:" + entry.value + ")", caseSensitive: false)
+            .hasMatch(splitwiseCategory)) continue;
+    return await _categoryForType(entry.key, categories);
+  }
+  // Habits are about the user's own payments
+  if (guess != null && prediction!.reason == PredictionReason.shopName)
+    return guess;
+  return await _fallbackCategory(categories, isIncome: false);
+}
+
+Future<TransactionCategory> fallbackCategory({required bool isIncome}) async =>
+    await _fallbackCategory(
+        await database.getAllCategories(includeSubCategories: true),
+        isIncome: isIncome);
+
+/// The app starts without a category for health, for example. Created when
+/// needed, because a habit would be a worse guess than what the shop sells.
+Future<TransactionCategory> _categoryForType(
+    ShopType type, List<TransactionCategory> categories) async {
+  List<TransactionCategory> options = categories
+      .where((category) =>
+          !category.income && category.name != needsLabelCategoryName)
+      .toList();
+  int? index = findCategoryForShop(
+      type, options.map((category) => category.name).toList());
+  if (index != null) return options[index];
+  var (name, emoji) = categoryForNewType[type]!;
+  return await _createCategory(name, emoji: emoji, income: false);
+}
+
 Future<List<LabelledPayment>> _loadHistory(
     Map<String, TransactionCategory> categoriesByPk) async {
   List<Transaction> past = await (database.select(database.transactions)
@@ -762,7 +868,7 @@ Future<List<LabelledPayment>> _loadHistory(
           label:
               CategoryLabel(transaction.categoryFk, transaction.subCategoryFk),
           title: transaction.name,
-          amount: transaction.amount.abs(),
+          amount: paidAmount(transaction),
           isIncome: transaction.income,
           date: transaction.dateCreated,
           chosenByUser: automatic[transaction.transactionPk] !=
@@ -777,6 +883,33 @@ String? _payeeFromNote(String note) {
   if (!payee.startsWith(_notePrefix)) return null;
   payee = payee.substring(_notePrefix.length).trim();
   return payee == "unknown payee" ? null : payee;
+}
+
+/// Who a transaction from a message was to or from, as the bank wrote it
+String? payeeOf(Transaction transaction) => _payeeFromNote(transaction.note);
+String? nameOfPayee(Transaction transaction) =>
+    _readablePayee(payeeOf(transaction));
+
+// ---- Payments that are shared with friends ----
+
+final RegExp _paidInFull =
+    RegExp(r"\n?^Paid in full: ([\d.]+)$", multiLine: true);
+
+/// What left the bank or arrived there. The transaction's own amount can be
+/// just the user's share of it, then the note has the rest.
+double paidAmount(Transaction transaction) =>
+    double.tryParse(_paidInFull.firstMatch(transaction.note)?.group(1) ?? "") ??
+    transaction.amount.abs();
+
+bool isSplitPayment(Transaction transaction) =>
+    _paidInFull.hasMatch(transaction.note);
+
+/// The note of a payment that is shared, or not any more if [amount] is null
+String withPaidAmount(String note, double? amount) {
+  String without = note.replaceFirst(_paidInFull, "");
+  if (amount == null) return without;
+  return (without == "" ? "" : without + "\n") +
+      "Paid in full: ${amount.toStringAsFixed(2)}";
 }
 
 String? _readablePayee(String? payee) {
@@ -979,8 +1112,13 @@ Future<Place?> _findPlace(DateTime messageDate) async {
 
 // ---- Notification ----
 
+String formatRupees(double value) => _formatRupees(value);
+
+// Grouped like on the app's other pages
 String _formatRupees(double value) =>
-    "₹" + value.toStringAsFixed(value == value.roundToDouble() ? 0 : 2);
+    "₹" +
+    NumberFormat(value == value.roundToDouble() ? "#,##0" : "#,##0.00", "en")
+        .format(value);
 
 String describeParsedBankMessage(ParsedBankMessage parsed) {
   if (parsed.ownMove == OwnMove.cardBill)
@@ -1042,6 +1180,12 @@ String describePayment(ParsedBankMessage parsed) {
 }
 
 Future<void> _notify(AddedBankTransaction added) async {
+  if (added.split != null)
+    return added.split!.isPayback
+        ? await notifyPayback(added.split!)
+        : await notifyExpectedPayment(added.split!);
+  if (added.possiblePayback case PaybackGuess friend)
+    return await _askAboutPayback(added, friend);
   Transaction? otherSide = added.otherSide;
   // The notification about the other side is corrected instead of adding one
   if (otherSide != null) {
@@ -1057,6 +1201,9 @@ Future<void> _notify(AddedBankTransaction added) async {
 Future<void> _showNotification(
     Transaction transaction, ({String title, String body}) text,
     {required bool alert}) async {
+  bool canSplit =
+      isSplitwiseConnected && !transaction.income && !isOwnMove(transaction);
+  if (canSplit) canSplit = await getSplitOf(transaction.transactionPk) == null;
   try {
     await flutterLocalNotificationsPlugin.show(
       // Kept clear of the ids that reminders and upcoming transactions use
@@ -1074,8 +1221,9 @@ Future<void> _showNotification(
           onlyAlertOnce: !alert,
           actions: [
             // Android shows at most three
-            for (TransactionCategory category
-                in await suggestCategories(transaction, limit: 2))
+            for (TransactionCategory category in await suggestCategories(
+                transaction,
+                limit: canSplit ? 1 : 2))
               AndroidNotificationAction(
                 _categoryAction + category.categoryPk,
                 category.name,
@@ -1090,6 +1238,9 @@ Future<void> _showNotification(
                     label: "Type a category or \"transfer\"")
               ],
             ),
+            if (canSplit)
+              AndroidNotificationAction(splitAction, "Split",
+                  showsUserInterface: true),
           ],
         ),
       ),
@@ -1098,6 +1249,72 @@ Future<void> _showNotification(
   } catch (e) {
     print("Could not notify: " + e.toString());
   }
+}
+
+Future<void> showTransactionNotification(
+        Transaction transaction, ({String title, String body}) text,
+        {required bool alert}) =>
+    _showNotification(transaction, text, alert: alert);
+
+/// [actions] has the text of the buttons by what they do
+Future<void> showSplitNotification(
+  String id, {
+  required String title,
+  required String body,
+  required String payload,
+  Map<String, String> actions = const {},
+  bool alert = true,
+}) async {
+  try {
+    await flutterLocalNotificationsPlugin.show(
+      100000 + id.hashCode % 1000000000,
+      title,
+      body,
+      NotificationDetails(
+        android: AndroidNotificationDetails(
+          "splitwise",
+          "Splits and paybacks",
+          importance: Importance.high,
+          priority: Priority.high,
+          icon: _notificationIcon,
+          styleInformation: BigTextStyleInformation(body),
+          onlyAlertOnce: !alert,
+          actions: [
+            for (var MapEntry(key: action, value: label) in actions.entries)
+              AndroidNotificationAction(action, label,
+                  cancelNotification: false),
+          ],
+        ),
+      ),
+      payload: payload,
+    );
+  } catch (e) {
+    print("Could not notify: " + e.toString());
+  }
+}
+
+Future<void> _askAboutPayback(
+        AddedBankTransaction added, PaybackGuess friend) =>
+    showSplitNotification(
+      added.transaction.transactionPk,
+      title: added.transaction.income
+          ? "Is this ${friend.name} paying you back?"
+          : "Is this you paying ${friend.name} back?",
+      body: "${_formatRupees(added.transaction.amount.abs())} "
+          "${added.transaction.income ? "from" : "to"} "
+          "${_readablePayee(added.payee) ?? "an unnamed payee"}. A payback "
+          "doesn't count as ${added.transaction.income ? "income" : "spending"}.",
+      payload:
+          "openTransaction?transactionPk=${added.transaction.transactionPk}",
+      actions: {
+        "$_paybackAction${friend.friendId}": "Yes",
+        _noPaybackAction: "No",
+      },
+    );
+
+Future<void> setSplitwiseSyncInBackground(bool enabled) async {
+  if (getPlatform(ignoreEmulation: true) != PlatformOS.isAndroid) return;
+  await _channel.invokeMethod("setSyncSplitwise", enabled);
 }
 
 /// Other categories this transaction could have: first the ones used for
@@ -1194,6 +1411,12 @@ Future<void> handleNotificationAction(
   if (transactionPk.startsWith(_orderPrefix))
     return await _handleOrderAction(
         transactionPk.substring(_orderPrefix.length), action, input);
+  if (transactionPk.startsWith(splitPrefix))
+    return await handleSplitAction(
+        transactionPk.substring(splitPrefix.length), action);
+  if (action.startsWith(_paybackAction))
+    return await confirmPayback(
+        transactionPk, int.parse(action.substring(_paybackAction.length)));
 
   Transaction transaction;
   try {
@@ -1206,6 +1429,20 @@ Future<void> handleNotificationAction(
     Transaction changed = await markAsOwnTransfer(transaction);
     await _showNotification(
         changed, _describeOwnMove(changed, OwnMove.transfer),
+        alert: false);
+    return;
+  }
+
+  if (action == _noPaybackAction) {
+    TransactionCategory category =
+        await database.getCategoryInstance(transaction.categoryFk);
+    await _showNotification(
+        transaction,
+        (
+          title: "${_formatRupees(transaction.amount.abs())} added as "
+              "${category.name}",
+          body: "Not a payback.",
+        ),
         alert: false);
     return;
   }

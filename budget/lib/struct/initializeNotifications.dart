@@ -1,6 +1,7 @@
 import 'package:budget/database/tables.dart';
 import 'package:budget/functions.dart';
 import 'package:budget/pages/addTransactionPage.dart';
+import 'package:budget/pages/splitPage.dart';
 import 'package:budget/pages/upcomingOverdueTransactionsPage.dart';
 import 'package:budget/struct/bankMessages/bankMessageService.dart';
 import 'package:budget/struct/databaseGlobal.dart';
@@ -40,12 +41,17 @@ Future<String?> initializeNotifications() async {
       await flutterLocalNotificationsPlugin.getNotificationAppLaunchDetails();
   NotificationResponse? payload =
       notificationAppLaunchDetails?.notificationResponse;
-  String? response = await payload?.payload;
-  return response;
+  return payload == null ? null : _payloadOf(payload);
 }
 
+/// The Split button of a payment opens another page than the notification
+String? _payloadOf(NotificationResponse response) =>
+    response.actionId == splitAction
+        ? response.payload?.replaceFirst("openTransaction?", "splitTransaction?")
+        : response.payload;
+
 onSelectNotification(NotificationResponse notificationResponse) async {
-  String? payloadData = notificationResponse.payload;
+  String? payloadData = _payloadOf(notificationResponse);
   notificationPayload = payloadData;
   runNotificationPayLoadsNoContext();
 }
@@ -102,6 +108,7 @@ Future<bool> runNotificationPayLoads(context) async {
     );
     return true;
   }
+  if (await openSplitPayload(context, notificationPayload!)) return true;
   notificationPayload = "";
   return false;
 }

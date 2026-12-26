@@ -8,6 +8,8 @@ import 'package:budget/pages/detailedChangelogPage.dart';
 import 'package:budget/pages/onBoardingPage.dart';
 import 'package:budget/struct/databaseGlobal.dart';
 import 'package:budget/struct/languageMap.dart';
+import 'package:budget/struct/splitwise/splitService.dart'
+    show forgetSplitwise;
 import 'package:budget/struct/bankMessages/bankMessageService.dart'
     show stopAndForgetBankMessages;
 import 'package:budget/struct/settings.dart';
@@ -1015,6 +1017,7 @@ Future clearDatabase(BuildContext context) async {
   openLoadingPopup(context);
   // First, so that no message is added while the rest is removed
   await stopAndForgetBankMessages();
+  await forgetSplitwise();
   await Future.wait([database.deleteEverything(), sharedPreferences.clear()]);
   await database.close();
   popRoute(context);

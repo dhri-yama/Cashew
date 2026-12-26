@@ -1,4 +1,5 @@
 import 'package:budget/pages/bankMessagesPage.dart';
+import 'package:budget/pages/friendsPage.dart';
 import 'package:budget/colors.dart';
 import 'package:budget/database/tables.dart' hide AppSettings;
 import 'package:budget/pages/aboutPage.dart';
@@ -213,6 +214,20 @@ class MorePages extends StatelessWidget {
                         : Icons.rate_review_rounded,
                     isOutlined: true,
                   ),
+                ),
+              ),
+            ],
+          ),
+          Row(
+            children: [
+              Expanded(
+                child: SettingsContainerOpenPage(
+                  openPage: FriendsPage(),
+                  title: "Friends",
+                  icon: appStateSettings["outlinedIcons"]
+                      ? Icons.group_outlined
+                      : Icons.group_rounded,
+                  isOutlined: true,
                 ),
               ),
             ],
@@ -589,6 +604,14 @@ class SettingsPageContent extends StatelessWidget {
                     : Icons.sms_rounded,
               )
             : SizedBox.shrink(),
+
+        SettingsContainerOpenPage(
+          title: "Friends and Splitwise",
+          openPage: FriendsPage(),
+          icon: appStateSettings["outlinedIcons"]
+              ? Icons.group_outlined
+              : Icons.group_rounded,
+        ),
 
         appStateSettings["notificationScanningDebug"] &&
                 getPlatform(ignoreEmulation: true) == PlatformOS.isAndroid

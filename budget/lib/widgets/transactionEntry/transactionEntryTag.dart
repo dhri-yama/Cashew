@@ -1,6 +1,8 @@
 import 'package:budget/database/tables.dart';
 import 'package:budget/functions.dart';
 import 'package:budget/pages/objectivesListPage.dart';
+import 'package:budget/struct/bankMessages/bankMessageService.dart'
+    show isSplitPayment, paidAmount;
 import 'package:budget/struct/databaseGlobal.dart';
 import 'package:budget/struct/settings.dart';
 import 'package:budget/widgets/categoryIcon.dart';
@@ -58,6 +60,7 @@ class TransactionEntryTag extends StatelessWidget {
             transaction.objectiveLoanFk != null, //3
             transaction.objectiveFk != null, //4
             showExcludedBudgetTagCheck, //5
+            isSplitPayment(transaction), //6
           ];
           int tagCount = tagsToShow.where((element) => element == true).length;
           List<Widget> tags = [
@@ -172,6 +175,16 @@ class TransactionEntryTag extends StatelessWidget {
             TransactionTag(
               color: Colors.grey,
               name: "excluded".tr(),
+            ),
+            // 6
+            TransactionTag(
+              color: Theme.of(context).colorScheme.primary,
+              name: "of " +
+                  convertToMoney(
+                      Provider.of<AllWallets>(context), paidAmount(transaction),
+                      currencyKey: Provider.of<AllWallets>(context)
+                          .indexedByPk[transaction.walletFk]
+                          ?.currency),
             ),
           ];
           // work in preogress...

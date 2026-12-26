@@ -154,7 +154,7 @@ int _fit(Transaction payment, OrderQuestion order) {
       after > (order.isQuick ? Duration(hours: 2) : Duration(days: 1)))
     return 0;
   bool sameAmount = order.amount != null &&
-      (payment.amount.abs() - order.amount!).abs() < 0.01;
+      (paidAmount(payment) - order.amount!).abs() < 0.01;
   // Part may be paid differently, so another amount can still be this order
   if (order.shop != null && _isFromShop(payment, order.shop!))
     return sameAmount ? 4 : 3;
@@ -215,10 +215,13 @@ Future<Transaction?> _findAddedFromOrder(
     Transaction? added = await (database.select(database.transactions)
           ..where((t) => t.transactionPk.equals(order.transactionPk!)))
         .getSingleOrNull();
-    if (added == null || (added.amount.abs() - parsed.amount).abs() >= 0.01)
+    if (added == null || (paidAmount(added) - parsed.amount).abs() >= 0.01)
       continue;
-    await database.createOrUpdateTransaction(
-        added.copyWith(note: note, walletFk: await _accountFor(parsed)));
+    await database.createOrUpdateTransaction(added.copyWith(
+        note: isSplitPayment(added)
+            ? withPaidAmount(note, paidAmount(added))
+            : note,
+        walletFk: await _accountFor(parsed)));
     order.state = OrderState.paidFromBank;
     await _saveOrderQuestions(orders);
     return added;

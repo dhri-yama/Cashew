@@ -58,7 +58,7 @@ Future<bool> _mergeWithOtherSource(BankMessage message,
             t.dateCreated.isSmallerOrEqualValue(parsed.date.add(_waitForBank))))
       .get();
   for (Transaction other in nearby) {
-    if ((other.amount.abs() - parsed.amount).abs() >= 0.01) continue;
+    if ((paidAmount(other) - parsed.amount).abs() >= 0.01) continue;
     if (other.note.contains(_orderNote)) continue;
     // Completed already, so this is another payment
     if (other.note.contains(_bankAndAppNote)) continue;
@@ -85,6 +85,8 @@ Future<bool> _mergeWithOtherSource(BankMessage message,
         .where((line) => line.startsWith("Ref ") || line.startsWith("A/c "))
         .map((line) => "\n" + line)
         .join();
+    if (isSplitPayment(other))
+      details += "\nPaid in full: ${paidAmount(other).toStringAsFixed(2)}";
     Transaction merged = other.copyWith(
         walletFk: fromApp ? null : await _accountFor(parsed),
         note: _notePrefix +
