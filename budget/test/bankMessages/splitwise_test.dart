@@ -290,7 +290,8 @@ Future<void> sync() async {
   double expected = splitwise.balance(rahul) + splitwise.balance(asha);
   for (Split split in await getAllSplits())
     if (!split.isInSplitwise) expected += split.myPaid - split.myShare;
-  expect(await balanceOf("Splitwise"), closeTo(expected, 0.005));
+  expect(await balanceOf("Splitwise") + await balanceOf("Owed by friends"),
+      closeTo(expected, 0.005));
 }
 
 Future<Split> only() async => (await getAllSplits()).single;
@@ -729,6 +730,249 @@ void main() {
       expect((await payback()).status, SplitStatus.failed);
       expect(splitwise.balance(rahul), 300);
       await sync();
+    });
+  });
+
+  group("without Splitwise", () {
+    late SplitwisePerson friend, other;
+    late Transaction payment;
+
+    Future<Split> splitWith(
+            Transaction payment, Map<SplitwisePerson, double> owed,
+            {double mine = 0, int? group}) =>
+        saveSplit(
+          transactionPk: payment.transactionPk,
+          groupId: group,
+          post: false,
+          shares: [
+            SplitShare(
+                id: splitMe().id,
+                name: splitMe().name,
+                isMe: true,
+                paid: paidAmount(payment),
+                owed: mine),
+            for (var MapEntry(key: person, value: share) in owed.entries)
+              SplitShare(id: person.id, name: person.name, owed: share)
+          ],
+        );
+    Future<double> owes(int id) async =>
+        balanceWith(id, "inr", await getAllSplits());
+    Future<double> wallet() => balanceOf("Owed by friends");
+
+    setUp(() async {
+      friend = await addFriend("  Rahul  Sharma ");
+      other = await addFriend("Asha");
+      payment = (await add(paid("SWIGGY", 900))).transaction;
+    });
+
+    test("friends have their own ids and names", () async {
+      expect(friend.name, "Rahul Sharma");
+      expect({friend.id, other.id, splitMe().id}.length, 3);
+      expect(friend.id, lessThan(0));
+      await expectLater(addFriend("asha"), throwsA(isA<FriendProblem>()));
+      await expectLater(addFriend(" "), throwsA(isA<FriendProblem>()));
+      expect(splitFriends().length, 2);
+    });
+
+    test("friends survive a restart and are part of the settings", () async {
+      Map saved = json.decode(sharedPreferences.getString("userSettings")!);
+      appStateSettings = Map<String, dynamic>.from(saved);
+      expect(splitFriends().map((friend) => friend.name),
+          ["Rahul Sharma", "Asha"]);
+    });
+
+    test("only my share counts, and friends owe theirs", () async {
+      await splitWith(payment, {friend: 300, other: 300}, mine: 300);
+      expect(await counted(), 300);
+      expect(await balanceOf("HDFC 1234"), -900);
+      expect(await wallet(), 600);
+      expect(await owes(friend.id), 300);
+      expect(openWith(friend.id, "inr", await getAllSplits()).single.open, 300);
+      expect(splitwise.posted, isEmpty);
+    });
+
+    test("UPI money from a friend is a payback, not income", () async {
+      await splitWith(payment, {friend: 300, other: 300}, mine: 300);
+      AddedBankTransaction added = await add(received("rahul@okhdfc", 300));
+      expect(added.possiblePayback?.friendId, friend.id);
+      await confirmPayback(added.transaction.transactionPk, friend.id);
+      expect(await counted(income: true), 0);
+      expect(await owes(friend.id), 0);
+      expect(await owes(other.id), 300);
+      expect(await wallet(), 300);
+      // The same UPI ID is known next time
+      await splitWith(
+          (await add(paid("SWIGGY", 400))).transaction, {friend: 200},
+          mine: 200);
+      expect(
+          (await add(received("rahul@okhdfc", 200))).split?.isPayback, isTrue);
+      expect(await owes(friend.id), 0);
+    });
+
+    test("cash and undoing", () async {
+      await splitWith(payment, {friend: 600}, mine: 300);
+      await recordPayback(
+          friend: friend, amount: 200, currency: "inr", byFriend: true);
+      expect(await owes(friend.id), 400);
+      expect(await wallet(), 400);
+      Split cash = (await getAllSplits()).singleWhere((s) => s.isPayback);
+      expect(cash.status, SplitStatus.notPosted);
+      await removeSplit(cash);
+      await removeSplit(await only());
+      expect(await counted(), 900);
+      expect(await wallet(), 0);
+    });
+
+    test("what a friend paid for me is spending and lowers their debt",
+        () async {
+      await splitWith(payment, {friend: 300, other: 300}, mine: 300);
+      await addPaidByFriend(friend: friend, amount: 120, description: "Tea");
+      expect(await counted(), 420);
+      expect(await owes(friend.id), 180);
+      expect(await wallet(), 480);
+    });
+
+    test("groups", () async {
+      int goa = await saveGroup(name: "Goa trip", members: [friend, other]);
+      await splitWith(payment, {friend: 300, other: 300},
+          mine: 300, group: goa);
+      expect(groupName(goa), "Goa trip");
+      Future<Map<int, double>> debts() async => {
+            for (var (debt, _)
+                in debtsInGroup(splitGroups().single, await getAllSplits()))
+              debt.from: debt.amount
+          };
+      expect(await debts(), {friend.id: 300, other.id: 300});
+      await recordPayback(
+          friend: friend, amount: 300, currency: "inr", byFriend: true);
+      expect(await debts(), {other.id: 300});
+      await saveGroup(id: goa, name: "Goa", members: [friend]);
+      expect(splitGroups().single.members.length, 2);
+      await expectLater(removeFriend(other.id), throwsA(isA<FriendProblem>()));
+      await removeGroup(goa);
+      expect(splitGroups(), isEmpty);
+      expect(await owes(other.id), 300);
+    });
+
+    test("renaming a friend changes what was split", () async {
+      await splitWith(payment, {friend: 600}, mine: 300);
+      await renameFriend(friend.id, "Rohit Sharma");
+      expect((await only()).shares.last.name, "Rohit Sharma");
+      expect(await owes(friend.id), 600);
+    });
+
+    test("friends are found again without the settings", () async {
+      await splitWith(payment, {friend: 600}, mine: 300);
+      appStateSettings.remove("friends");
+      await initSplits();
+      expect(splitFriends().single.id, friend.id);
+      expect((await addFriend("New")).id, lessThan(friend.id));
+    });
+
+    test("the text for Splitwise has everything to type", () async {
+      int goa = await saveGroup(name: "Goa trip", members: [friend]);
+      Split saved =
+          await splitWith(payment, {friend: 600}, mine: 300, group: goa);
+      String text = describeForSplitwise(saved);
+      for (String part in [
+        saved.description,
+        "Paid by Me",
+        "Group: Goa trip",
+        "Me: ",
+        "Rahul Sharma: ",
+        "600"
+      ]) expect(text, contains(part));
+    });
+
+    group("and later with it", () {
+      Future<void> check() async {
+        await sync();
+      }
+
+      setUp(() async {
+        await splitWith(payment, {friend: 300, other: 300}, mine: 300);
+        await recordPayback(
+            friend: friend, amount: 100, currency: "inr", byFriend: true);
+      });
+
+      test("splits that weren't added there can be posted", () async {
+        await connectSplitwise("key");
+        // Both have the same names there
+        expect(ownFriends(), isEmpty);
+        expect(await owes(rahul), 200);
+        for (Split split in await getAllSplits())
+          expect(await postSplit(split.splitPk), isTrue);
+        expect(splitwise.balance(rahul), 200);
+        expect(await owes(rahul), 200);
+        expect(await counted(), 300);
+        await check();
+      });
+
+      test("what was also added there by hand counts once", () async {
+        splitwise.put(payment.name,
+            by: me, paid: {me: 900}, owed: {me: 300, rahul: 300, asha: 300});
+        splitwise.put("Payment",
+            paid: {rahul: 100}, owed: {me: 100}, payment: true);
+        await connectSplitwise("key");
+        List<Split> splits = await getAllSplits();
+        expect(splits.length, 2);
+        expect(splits.every((split) => split.isInSplitwise), isTrue);
+        expect(await owes(rahul), 200);
+        expect(await counted(), 300);
+        await check();
+      });
+
+      test("what a friend paid is found with the friend's full amount",
+          () async {
+        await addPaidByFriend(friend: other, amount: 50, description: "Tea");
+        splitwise
+            .put("Chai", by: asha, paid: {asha: 100}, owed: {me: 50, asha: 50});
+        await connectSplitwise("key");
+        expect(
+            (await getAllSplits()).where((s) => s.description == "Chai").length,
+            1);
+        expect(await counted(), 350);
+        expect(await owes(asha), 250);
+        await check();
+      });
+
+      test("a friend with another name has to be linked", () async {
+        await renameFriend(friend.id, "Rahul office");
+        splitwise.put(payment.name,
+            by: me, paid: {me: 900}, owed: {me: 300, rahul: 300, asha: 300});
+        await connectSplitwise("key");
+        expect(friendsToLink().single.id, friend.id);
+        Split own = (await getAllSplits()).firstWhere((s) => !s.isPayback);
+        expect(await postSplit(own.splitPk), isFalse);
+        expect((await getSplit(own.splitPk))!.error, contains("Rahul office"));
+        await linkFriend(friend.id, splitwiseFriends().first);
+        expect(friendsToLink(), isEmpty);
+        expect((await getSplit(own.splitPk))!.isInSplitwise, isTrue);
+        expect(await owes(rahul), 200);
+        await check();
+      });
+
+      test("without it again, friends still owe the same", () async {
+        splitwise.before = {asha: 40};
+        await connectSplitwise("key");
+        for (Split split in await getAllSplits())
+          await postSplit(split.splitPk);
+        double before = await balanceOf("Owed by friends");
+        await disconnectSplitwise();
+        expect(await owes(rahul), 200);
+        expect(await owes(asha), 340);
+        await recordPayback(
+            friend: splitFriends().firstWhere((friend) => friend.id == asha),
+            amount: 340,
+            currency: "inr",
+            byFriend: true);
+        expect(await owes(asha), 0);
+        expect(await wallet(), before - 340);
+        // And connected once more
+        await connectSplitwise("key");
+        expect(ownFriends(), isEmpty);
+        expect(await owes(asha), 0);
+      });
     });
   });
 }

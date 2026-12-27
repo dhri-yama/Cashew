@@ -1,5 +1,6 @@
 import 'package:budget/database/tables.dart';
 import 'package:budget/functions.dart';
+import 'package:budget/pages/addTransactionPage.dart' show SelectText;
 import 'package:budget/pages/splitPage.dart';
 import 'package:budget/struct/languageMap.dart';
 import 'package:budget/struct/splitwise/splitMath.dart';
@@ -70,8 +71,10 @@ class _FriendsPageState extends State<FriendsPage> {
   @override
   Widget build(BuildContext context) {
     return SplitsBuilder(builder: (context, splits) {
-      if (!isSplitwiseConnected) return ConnectSplitwisePage();
-      List<SplitwisePerson> friends = splitwiseFriends();
+      bool connected = isSplitwiseConnected;
+      List<SplitwisePerson> friends = splitFriends();
+      List<SplitwiseGroup> groups = splitGroups();
+      List<SplitwisePerson> toLink = friendsToLink();
       Set<String> currencies = {
         "inr",
         for (SplitwisePerson friend in friends) ...friend.balances.keys,
@@ -119,8 +122,8 @@ class _FriendsPageState extends State<FriendsPage> {
               split.question != SplitQuestion.answered)
           .toList();
       List<Split> waiting = splits
-          .where(
-              (split) => !split.removed && split.status != SplitStatus.posted)
+          .where((split) =>
+              connected && !split.removed && split.status != SplitStatus.posted)
           .toList();
       bool isSettled(SplitwisePerson friend) => currencies
           .every((currency) => toCents(balances[currency]![friend]!) == 0);
@@ -139,20 +142,21 @@ class _FriendsPageState extends State<FriendsPage> {
         dragDownToDismiss: true,
         title: "Friends",
         actions: [
-          IconButton(
-            tooltip: "Get changes from Splitwise",
-            onPressed: refreshing ? null : refresh,
-            icon: refreshing
-                ? SizedBox(
-                    width: 20,
-                    height: 20,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : Icon(Icons.sync_rounded),
-          ),
+          if (connected)
+            IconButton(
+              tooltip: "Get changes from Splitwise",
+              onPressed: refreshing ? null : refresh,
+              icon: refreshing
+                  ? SizedBox(
+                      width: 20,
+                      height: 20,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : Icon(Icons.sync_rounded),
+            ),
         ],
         listWidgets: [
-          if (splitwiseError != null)
+          if (connected && splitwiseError != null)
             SplitRow(
               title: "Splitwise isn't up to date",
               subtitle: splitwiseError,
@@ -160,6 +164,17 @@ class _FriendsPageState extends State<FriendsPage> {
               onTap: () => pushRoute(context, ConnectSplitwisePage()),
             ),
           ...totals,
+          if (toLink.isNotEmpty) ...[
+            SplitHeading("Who are they in Splitwise?"),
+            SplitText(
+                "Until you choose, what they owe can count twice and can't be posted."),
+            for (SplitwisePerson friend in toLink)
+              SplitRow(
+                title: friend.name,
+                icon: Icons.link_rounded,
+                onTap: () => linkToSplitwise(context, friend),
+              ),
+          ],
           if (questions.isNotEmpty) ...[
             SplitHeading("Needs your answer"),
             for (Split split in questions) SplitEntry(split: split),
@@ -203,7 +218,9 @@ class _FriendsPageState extends State<FriendsPage> {
           ),
           SplitHeading("Friends"),
           if (friends.isEmpty)
-            SplitText("Friends you add in Splitwise show up here."),
+            SplitText(connected
+                ? "Friends you add in Splitwise show up here."
+                : "Add the friends you share payments with. Then open a payment and tap Split, or tap Split in its notification."),
           for (SplitwisePerson friend in friends)
             SplitRow(
               title: friend.name,
@@ -229,15 +246,32 @@ class _FriendsPageState extends State<FriendsPage> {
                   balances.values.fold(0, (sum, of) => sum + of[friend]!)),
               onTap: () => pushRoute(context, FriendPage(friendId: friend.id)),
             ),
-          if (splitwiseGroups().isNotEmpty) SplitHeading("Groups"),
-          for (SplitwiseGroup group in splitwiseGroups())
-            GroupEntry(group: group),
+          if (!connected)
+            SplitRow(
+              title: "Add a friend",
+              icon: Icons.person_add_rounded,
+              onTap: () => askForNewFriend(context),
+            ),
+          if (groups.isNotEmpty || !connected && friends.isNotEmpty)
+            SplitHeading("Groups"),
+          for (SplitwiseGroup group in groups)
+            GroupEntry(group: group, splits: splits),
+          if (!connected && friends.isNotEmpty)
+            SplitRow(
+              title: "New group",
+              icon: Icons.group_add_rounded,
+              onTap: () => pushRoute(context, EditGroupPage()),
+            ),
           SplitHeading("Splitwise"),
           SplitRow(
-            title: "Connected as ${splitwiseMe()?.name ?? ""}",
-            subtitle: lastSplitwiseSync == null
-                ? null
-                : "Last checked ${getWordedDateShortMore(lastSplitwiseSync!, includeTimeIfToday: true)}",
+            title: connected
+                ? "Connected as ${splitwiseMe()?.name ?? ""}"
+                : "Connect Splitwise",
+            subtitle: !connected
+                ? "Optional. Keeps both up to date by itself, but needs Splitwise Pro."
+                : lastSplitwiseSync == null
+                    ? null
+                    : "Last checked ${getWordedDateShortMore(lastSplitwiseSync!, includeTimeIfToday: true)}",
             icon: Icons.link_rounded,
             onTap: () => pushRoute(context, ConnectSplitwisePage()),
           ),
@@ -259,7 +293,7 @@ class SplitEntry extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    bool isWaiting = split.status != SplitStatus.posted;
+    bool isWaiting = isSplitwiseConnected && split.status != SplitStatus.posted;
     return SplitRow(
       title: split.isPayback ? paybackTitle(split) : split.description,
       // The reason of a failure is what matters, so it isn't cut off
@@ -280,7 +314,7 @@ class SplitEntry extends StatelessWidget {
           amount?.abs() ?? (split.isPayback ? split.cost : split.myShare),
           split.currency),
       trailingColor: amount == null ? null : balanceColor(context, amount!),
-      trailingWidget: split.status == SplitStatus.failed
+      trailingWidget: isWaiting && split.status == SplitStatus.failed
           ? Button(label: "Retry", onTap: () => postSplit(split.splitPk))
           : null,
       onTap: () => pushRoute(context, SplitDetailsPage(splitPk: split.splitPk)),
@@ -316,7 +350,9 @@ class FriendPage extends StatelessWidget {
             confirmed = true;
             popRoute(context);
           },
-          nextLabel: "Record in Splitwise",
+          nextLabel: isSplitwiseConnected && !isOwnFriend(friend.id)
+              ? "Record in Splitwise"
+              : "Save",
         ),
       ),
     );
@@ -328,17 +364,56 @@ class FriendPage extends StatelessWidget {
         byFriend: byFriend);
   }
 
+  /// In Splitwise the friend adds this, without it the user has to
+  Future<void> addPaidForMe(
+      BuildContext context, SplitwisePerson friend) async {
+    String name = friend.name.split(" ").first;
+    String? description =
+        await askForText(context, title: "What did $name pay for?");
+    if (description == null || !context.mounted) return;
+    double amount = 0;
+    bool confirmed = false;
+    await openBottomSheet(
+      context,
+      fullSnap: true,
+      PopupFramework(
+        title: "Your share",
+        subtitle: "Counts as your spending, and you owe it to $name.",
+        hasPadding: false,
+        child: SelectAmount(
+          padding: EdgeInsetsDirectional.symmetric(horizontal: 18),
+          currencyKey: "inr",
+          onlyShowCurrencyIcon: true,
+          setSelectedAmount: (value, _) => amount = value,
+          next: () {
+            confirmed = true;
+            popRoute(context);
+          },
+          nextLabel: "Save",
+        ),
+      ),
+    );
+    if (!confirmed || toCents(amount) <= 0) return;
+    await addPaidByFriend(
+        friend: friend,
+        amount: roundMoney(amount.abs()),
+        description: description);
+  }
+
   @override
   Widget build(BuildContext context) {
     return SplitsBuilder(builder: (context, splits) {
-      SplitwisePerson? friend = splitwiseFriends()
-          .where((friend) => friend.id == friendId)
-          .firstOrNull;
+      SplitwisePerson? friend =
+          splitFriends().where((friend) => friend.id == friendId).firstOrNull;
       if (friend == null)
         return PageFramework(
           dragDownToDismiss: true,
           title: "Friend",
-          listWidgets: [SplitText("They aren't your friend in Splitwise.")],
+          listWidgets: [
+            SplitText(isSplitwiseConnected
+                ? "They aren't your friend in Splitwise."
+                : "This friend was removed.")
+          ],
         );
       List<String> currencies = {
         ...friend.balances.keys,
@@ -353,10 +428,47 @@ class FriendPage extends StatelessWidget {
           if (currencies.isEmpty) SplitText("Nothing shared yet."),
           for (String currency in currencies)
             ...section(context, friend, name, currency, splits),
+          if (isOwnFriend(friendId)) ...[
+            SplitHeading("More"),
+            SplitRow(
+              title: "$name paid for me",
+              subtitle: "Add your share of it",
+              icon: Icons.add_card_rounded,
+              onTap: () => addPaidForMe(context, friend),
+            ),
+            if (isSplitwiseConnected)
+              SplitRow(
+                title: "Link to a friend in Splitwise",
+                icon: Icons.link_rounded,
+                onTap: () => linkToSplitwise(context, friend),
+              ),
+            SplitRow(
+              title: "Change the name",
+              subtitle: "As the bank writes it, so paybacks are recognised",
+              icon: Icons.edit_rounded,
+              onTap: () => rename(context, friend),
+            ),
+            SplitRow(
+              title: "Remove friend",
+              icon: Icons.person_remove_rounded,
+              onTap: () => remove(context),
+            ),
+          ],
           SizedBox(height: 40),
         ],
       );
     });
+  }
+
+  Future<void> rename(BuildContext context, SplitwisePerson friend) async {
+    String? name = await askForText(context,
+        title: "Name", text: friend.name, capitalizeWords: true);
+    if (name != null) await showProblem(() => renameFriend(friendId, name));
+  }
+
+  Future<void> remove(BuildContext context) async {
+    if (await showProblem(() => removeFriend(friendId)) && context.mounted)
+      popRoute(context);
   }
 
   List<Widget> section(BuildContext context, SplitwisePerson friend,
@@ -422,19 +534,20 @@ class FriendPage extends StatelessWidget {
 }
 
 class GroupEntry extends StatelessWidget {
-  const GroupEntry({required this.group, super.key});
+  const GroupEntry({required this.group, required this.splits, super.key});
   final SplitwiseGroup group;
+  final List<Split> splits;
 
   @override
   Widget build(BuildContext context) {
-    SplitwisePerson? me = group.members
-        .where((member) => member.id == splitwiseMe()?.id)
-        .firstOrNull;
-    Map<String, double> balances = {
-      for (MapEntry<String, double> balance
-          in (me?.balances ?? <String, double>{}).entries)
-        if (toCents(balance.value) != 0) balance.key: balance.value
-    };
+    SplitwisePerson? me =
+        group.members.where((member) => member.id == splitMe().id).firstOrNull;
+    Map<String, double> balances = {...?me?.balances};
+    if (isOwnGroup(group.id))
+      for (var (debt, currency) in debtsInGroup(group, splits))
+        balances[currency] = roundMoney((balances[currency] ?? 0) +
+            (debt.to == me?.id ? debt.amount : -debt.amount));
+    balances.removeWhere((currency, balance) => toCents(balance) == 0);
     return SplitRow(
       title: group.name,
       subtitle: "${group.members.length} members",
@@ -452,7 +565,7 @@ class GroupEntry extends StatelessWidget {
   }
 }
 
-/// A group in Splitwise: what it cost the user and who owes whom
+/// A group: what it cost the user and who owes whom
 class GroupPage extends StatelessWidget {
   const GroupPage({required this.groupId, super.key});
   final int groupId;
@@ -461,15 +574,25 @@ class GroupPage extends StatelessWidget {
   Widget build(BuildContext context) {
     return SplitsBuilder(builder: (context, splits) {
       SplitwiseGroup? group =
-          splitwiseGroups().where((group) => group.id == groupId).firstOrNull;
+          splitGroups().where((group) => group.id == groupId).firstOrNull;
       if (group == null)
         return PageFramework(
           dragDownToDismiss: true,
           title: "Group",
-          listWidgets: [SplitText("This group isn't in Splitwise any more.")],
+          listWidgets: [
+            SplitText(isOwnGroup(groupId)
+                ? "This group was removed."
+                : "This group isn't in Splitwise any more.")
+          ],
         );
-      int? me = splitwiseMe()?.id;
+      int me = splitMe().id;
+      bool isOwn = isOwnGroup(groupId);
+      List<(SplitDebt, String)> debts = debtsInGroup(group, splits);
       Map<int, String> names = {
+        // Those who left can still owe something
+        for (Split split in splits)
+          if (isOwn && split.groupId == groupId)
+            for (SplitShare share in split.shares) share.id: share.name,
         for (SplitwisePerson member in group.members)
           member.id: member.id == me ? "You" : member.name
       };
@@ -495,8 +618,11 @@ class GroupPage extends StatelessWidget {
             highlighted: true,
           ),
           SplitHeading("Who owes whom"),
-          if (group.debts.isEmpty) SplitText("Everyone is settled."),
-          for (var (debt, currency) in group.debts)
+          if (debts.isEmpty)
+            SplitText(isOwn
+                ? "Nobody owes you anything here."
+                : "Everyone is settled."),
+          for (var (debt, currency) in debts)
             SplitRow(
               title: debt.from == me
                   ? "You owe ${names[debt.to] ?? "a former member"}"
@@ -511,11 +637,20 @@ class GroupPage extends StatelessWidget {
                       : null,
             ),
           SplitHeading("Members"),
-          SplitText(names.values.join(", ")),
+          SplitText([
+            for (SplitwisePerson member in group.members) names[member.id]!
+          ].join(", ")),
+          if (isOwn)
+            SplitRow(
+              title: "Change the group",
+              icon: Icons.edit_rounded,
+              onTap: () => pushRoute(context, EditGroupPage(group: group)),
+            ),
           SplitHeading("Your expenses"),
           if (shared.isEmpty)
-            SplitText(
-                "Expenses with your share that are added from now on show up here."),
+            SplitText(isOwn
+                ? "Choose this group when you split a payment, then it shows up here."
+                : "Expenses with your share that are added from now on show up here."),
           for (Split split in shared)
             SplitEntry(
               split: split,
@@ -527,6 +662,167 @@ class GroupPage extends StatelessWidget {
         ],
       );
     });
+  }
+}
+
+Future<String?> askForText(BuildContext context,
+    {required String title, String? text, bool capitalizeWords = false}) async {
+  dynamic answer = await openBottomSheet(
+    context,
+    popupWithKeyboard: true,
+    PopupFramework(
+      title: title,
+      child: SelectText(
+        buttonLabel: "Save",
+        setSelectedText: (_) {},
+        selectedText: text,
+        labelText: title,
+        icon: Icons.edit_rounded,
+        textCapitalization: capitalizeWords
+            ? TextCapitalization.words
+            : TextCapitalization.sentences,
+        requestLateAutoFocus: true,
+        autoFocus: false,
+      ),
+    ),
+  );
+  return answer is String && answer.trim() != "" ? answer.trim() : null;
+}
+
+/// Tells the user why something wasn't possible. Returns whether it was.
+Future<bool> showProblem(Future<void> Function() action) async {
+  try {
+    await action();
+    return true;
+  } on FriendProblem catch (e) {
+    openSnackbar(
+        SnackbarMessage(title: e.message, icon: Icons.warning_rounded));
+    return false;
+  }
+}
+
+Future<SplitwisePerson?> askForNewFriend(BuildContext context) async {
+  String? name =
+      await askForText(context, title: "Friend's name", capitalizeWords: true);
+  SplitwisePerson? friend;
+  if (name != null)
+    await showProblem(() async => friend = await addFriend(name));
+  return friend;
+}
+
+Future<void> linkToSplitwise(
+    BuildContext context, SplitwisePerson friend) async {
+  dynamic chosen = await openBottomSheet(
+    context,
+    PopupFramework(
+      title: "Who is ${friend.name}?",
+      hasPadding: false,
+      child: Column(
+        children: [
+          for (SplitwisePerson person in splitwiseFriends())
+            SplitRow(
+              title: person.name,
+              icon: Icons.person_rounded,
+              onTap: () => popRoute(context, person),
+            ),
+        ],
+      ),
+    ),
+  );
+  if (chosen is SplitwisePerson) await linkFriend(friend.id, chosen);
+}
+
+/// For a group that only exists in the app
+class EditGroupPage extends StatefulWidget {
+  const EditGroupPage({this.group, super.key});
+  final SplitwiseGroup? group;
+
+  @override
+  State<EditGroupPage> createState() => _EditGroupPageState();
+}
+
+class _EditGroupPageState extends State<EditGroupPage> {
+  late final TextEditingController name =
+      TextEditingController(text: widget.group?.name);
+  late final Set<int> chosen = {
+    for (SplitwisePerson member in widget.group?.members ?? [])
+      if (member.id != splitMe().id) member.id
+  };
+
+  @override
+  void dispose() {
+    name.dispose();
+    super.dispose();
+  }
+
+  Future<void> save() async {
+    bool saved = await showProblem(() => saveGroup(
+          id: widget.group?.id,
+          name: name.text,
+          members: splitFriends()
+              .where((friend) => chosen.contains(friend.id))
+              .toList(),
+        ));
+    if (saved && mounted) popRoute(context);
+  }
+
+  void remove() {
+    openPopup(
+      context,
+      icon: Icons.group_off_rounded,
+      title: "Remove this group?",
+      description: "Its payments and what friends owe you stay.",
+      onCancelLabel: "Cancel",
+      onCancel: () => popRoute(context),
+      onSubmitLabel: "Remove",
+      onSubmit: () async {
+        popRoute(context);
+        await removeGroup(widget.group!.id);
+        if (mounted) popRoute(context);
+      },
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return PageFramework(
+      dragDownToDismiss: true,
+      title: widget.group == null ? "New group" : "Change the group",
+      resizeToAvoidBottomInset: true,
+      listWidgets: [
+        TextInput(
+          labelText: "Name, such as Goa trip",
+          controller: name,
+          icon: Icons.group_rounded,
+          textCapitalization: TextCapitalization.sentences,
+        ),
+        SplitHeading("Who is in it"),
+        for (SplitwisePerson friend in splitFriends())
+          SplitRow(
+            title: friend.name,
+            icon: chosen.contains(friend.id)
+                ? Icons.check_circle_rounded
+                : Icons.radio_button_unchecked_rounded,
+            highlighted: chosen.contains(friend.id),
+            onTap: () => setState(() => chosen.contains(friend.id)
+                ? chosen.remove(friend.id)
+                : chosen.add(friend.id)),
+          ),
+        SizedBox(height: 10),
+        Padding(
+          padding: const EdgeInsetsDirectional.symmetric(horizontal: 18),
+          child: Button(label: "Save", expandedLayout: true, onTap: save),
+        ),
+        SizedBox(height: 15),
+        if (widget.group != null)
+          SplitRow(
+            title: "Remove group",
+            icon: Icons.group_off_rounded,
+            onTap: remove,
+          ),
+        SizedBox(height: 40),
+      ],
+    );
   }
 }
 
@@ -563,13 +859,7 @@ class _ConnectSplitwisePageState extends State<ConnectSplitwisePage> {
         title: "Connected to Splitwise",
         icon: Icons.link_rounded,
       ));
-      if (mounted) {
-        // Not a page of its own if it stands in for the list of friends
-        if (context.findAncestorWidgetOfExactType<FriendsPage>() == null)
-          popRoute(context);
-        else
-          setState(() => connecting = false);
-      }
+      if (mounted) popRoute(context);
     } catch (e) {
       if (mounted)
         setState(() {
@@ -585,7 +875,7 @@ class _ConnectSplitwisePageState extends State<ConnectSplitwisePage> {
       icon: Icons.link_off_rounded,
       title: "Disconnect Splitwise?",
       description:
-          "What was added stays. New shares and paybacks no longer arrive until you connect again.",
+          "What was added stays. Your friends stay here with what they owe, but new shares and paybacks from Splitwise no longer arrive.",
       onCancelLabel: "Cancel",
       onCancel: () => popRoute(context),
       onSubmitLabel: "Disconnect",
@@ -607,7 +897,14 @@ class _ConnectSplitwisePageState extends State<ConnectSplitwisePage> {
       listWidgets: [
         SplitText(connected
             ? "Connected as ${splitwiseMe()?.name}. Your share of what friends add in Splitwise is counted here, and what you split here can be posted there."
-            : "Connect your Splitwise account to split payments with your friends and groups. Only your own share then counts as spending."),
+            : "This is optional: splitting works without it. Connected, shares and paybacks that friends add in Splitwise arrive here, and your splits can be posted there."),
+        if (!connected)
+          SplitRow(
+            title: "You need Splitwise Pro",
+            subtitle:
+                "Splitwise only gives a key to people with an active Pro subscription.",
+            icon: Icons.info_rounded,
+          ),
         SplitHeading(connected ? "Use another key" : "How to get your key"),
         SplitRow(
           title: "1. Open Splitwise's page and sign in",

@@ -79,6 +79,7 @@ Future<void> connectSplitwise(String key) async {
   SplitwiseApi api = makeSplitwiseApi(key);
   SplitwisePerson me = await api.currentUser();
   DateTime since = (api.serverTime ?? DateTime.now()).toUtc();
+  List<SplitwisePerson> friends = await api.friends();
   SplitwisePerson? before = splitwiseMe();
   // After restoring a backup, what happened since then is picked up
   List<Split> known = (await getAllSplits())
@@ -97,12 +98,14 @@ Future<void> connectSplitwise(String key) async {
     await sharedPreferences.setString(_updatedKey, since.toIso8601String());
   }
   await sharedPreferences.setString(_meKey, json.encode(me.toJson()));
+  await _moveToSplitwise(me, friends);
   await setSplitwiseSyncInBackground(true);
   await syncSplitwise();
 }
 
-/// What was added stays
+/// What was added stays, and can go on without Splitwise
 Future<void> disconnectSplitwise() async {
+  await _keepSplitwiseFriends();
   await setSplitwiseSyncInBackground(false);
   await _secureStorage.delete(key: _keyName);
   for (String key in [_meKey, _friendsKey, _groupsKey, _errorKey, _lastSyncKey])
@@ -219,9 +222,23 @@ bool _wasAddedByHand(Split split, SplitwiseExpense expense, int me) =>
     !expense.isPayback &&
     split.status != SplitStatus.posting &&
     expense.currency == split.currency &&
-    sameMoney(expense.cost, split.cost) &&
     expense.date.difference(split.date).abs() < _expenseWindow &&
-    _hasSameShares(split, expense);
+    (sameMoney(expense.cost, split.cost) && _hasSameShares(split, expense) ||
+        _isWhatFriendPaid(split, expense, me));
+
+/// For what a friend paid, only the user's own share is known here
+bool _isWhatFriendPaid(Split split, SplitwiseExpense expense, int me) {
+  bool isPaid(SplitShare share) => toCents(share.paid) != 0;
+  List<SplitShare> payers = split.shares.where(isPaid).toList();
+  List<SplitShare> payersThere = expense.shares.where(isPaid).toList();
+  return payers.length == 1 &&
+      payersThere.length == 1 &&
+      payers.single.id != me &&
+      payers.single.id == payersThere.single.id &&
+      split.shares.length == 2 &&
+      expense.shares.any(
+          (share) => share.id == me && sameMoney(share.owed, split.myShare));
+}
 
 bool _hasSameShares(Split split, SplitwiseExpense expense) {
   Map<int, (int, int)> cents(List<SplitShare> shares) => {
@@ -234,7 +251,9 @@ bool _hasSameShares(Split split, SplitwiseExpense expense) {
 
 Split _withExpense(Split split, SplitwiseExpense expense) => split.copyWith(
       splitwiseId: Value(expense.id),
-      groupId: Value(expense.groupId),
+      // A group that only exists in the app isn't lost by posting
+      groupId: Value(expense.groupId ??
+          (isOwnGroup(split.groupId) ? split.groupId : null)),
       description: expense.description,
       cost: expense.cost,
       currency: expense.currency,
@@ -253,7 +272,7 @@ String money(double amount, String currency) => currency == "inr"
 
 String? groupName(int? groupId) => groupId == null
     ? null
-    : splitwiseGroups().where((group) => group.id == groupId).firstOrNull?.name;
+    : splitGroups().where((group) => group.id == groupId).firstOrNull?.name;
 
 /// Applies one expense from Splitwise. Returns what the user should know.
 Future<SplitNews?> _takeIn(SplitwiseExpense expense, int me) async {
@@ -276,6 +295,13 @@ Future<SplitNews?> _takeIn(SplitwiseExpense expense, int me) async {
     if (split != null) {
       await _saveAligned(_withExpense(split, expense));
       return null;
+    }
+    if (expense.isPayback) {
+      Split? known = await _knownPayback(expense);
+      if (known != null) {
+        await _saveAligned(_withExpense(known, expense));
+        return null;
+      }
     }
     if (expense.createdAt.isBefore(_connectedSince!.toUtc())) return null;
     return expense.isPayback
@@ -505,6 +531,11 @@ Future<bool> postSplit(String splitPk) => _inNetworkQueue(() async {
         if (me == null)
           throw SplitwiseException("Connect to Splitwise first.",
               keyRejected: true);
+        for (SplitShare share in split.shares)
+          if (!share.isMe && share.id < 0)
+            throw SplitwiseException(
+                "Link ${share.name} to a friend in Splitwise first.");
+        int? groupId = isOwnGroup(split.groupId) ? null : split.groupId;
         SplitwiseApi api = await _requireApi();
         SplitwiseExpense? posted;
         if (!split.isInSplitwise && firstTried != null) {
@@ -526,7 +557,7 @@ Future<bool> postSplit(String splitPk) => _inNetworkQueue(() async {
                 cost: split.cost,
                 currency: split.currency,
                 date: split.date,
-                groupId: split.groupId,
+                groupId: groupId,
                 shares: split.shares,
                 me: me.id,
               )
@@ -535,7 +566,7 @@ Future<bool> postSplit(String splitPk) => _inNetworkQueue(() async {
                 cost: split.cost,
                 currency: split.currency,
                 date: split.date,
-                groupId: split.groupId,
+                groupId: groupId,
                 shares: split.shares,
                 isPayback: split.isPayback,
                 me: me.id,
