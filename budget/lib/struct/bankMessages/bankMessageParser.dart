@@ -109,10 +109,109 @@ const String _currency = r"(?:Rs\.?|INR|₹)\s*[:.]?\s*";
 const String _number = r"(\d[\d,]*(?:\.\d{1,2})?)";
 
 final RegExp _oneTimePassword = RegExp(
-  r"\b(?:otp|one[- ]time password|verification code)\b\s*(?:is|for|:)|"
-  r"\b\d{4,8}\s+is\s+(?:the\s+|your\s+)?(?:\w+\s+)?(?:otp|one[- ]time|verification|secret)",
+  r"\b(?:otp|one[- ]time password|verification code)\b\)?\s*(?:is\b|for\b|:|-?\s*[\d•]{4,8}(?![\d•]))|"
+  r"(?<![\d•])[\d•]{4,8}\s+(?:is|as)\s+(?:the\s+|your\s+)?(?:\w+\s+)?(?:otp|one[- ]time|verification|secret)",
   caseSensitive: false,
 );
+
+// Digits after these are an amount, a date, or part of a card number
+final RegExp _notACode = RegExp(
+  r"(?:\bending(?: with| in)?|\bcard|\ba/?c|\bacct|\baccount|\bno\.?|\brs\.?|\binr|₹)\s*:?\s*$|[xX*,./\-]$",
+  caseSensitive: false,
+);
+
+/// The text without its one-time password, which nobody needs to see again
+String hideOneTimePassword(String body) {
+  if (!_oneTimePassword.hasMatch(body)) return body;
+  return body.replaceAllMapped(
+      RegExp(r"(?<!\d)(?:\d{4,8}|\d{3}[ \-]\d{3})(?!\d)"), (match) {
+    String before = body.substring(0, match.start);
+    bool isCode = !_notACode.hasMatch(before) ||
+        RegExp(r"\b(?:otp|password|code)\W*$", caseSensitive: false)
+            .hasMatch(before);
+    return isCode ? "••••••" : match.group(0)!;
+  });
+}
+
+/// A payment that a one-time password was sent for. It may not have happened.
+class PaymentAttempt {
+  const PaymentAttempt({
+    required this.amount,
+    required this.payee,
+    required this.account,
+    required this.date,
+  });
+  final double amount;
+  final String? payee;
+  final BankAccount account;
+  final DateTime date;
+}
+
+final RegExp _forPayment = RegExp(
+  r"\b(?:txn|trxn|trans|transaction|purchase|payment|pay|spend)\b",
+  caseSensitive: false,
+);
+final RegExp _otherUseOfPassword = RegExp(
+  r"\b(?:log ?-?in|sign ?-?in|beneficiary|transfer|neft|imps|rtgs|register|registration|"
+  r"mandate|standing instruction|auto ?-?pay|limit|withdraw\w*|cardless|loan|deposit|reset|"
+  r"delivery|declined|failed|unsuccessful)\b",
+  caseSensitive: false,
+);
+
+/// Null if the message isn't a one-time password for paying a shop. Without an
+/// amount in rupees there would be nothing to add.
+PaymentAttempt? parsePaymentAttempt(BankMessage message) {
+  if (isFromApp(message) || !isKnownBank(message.sender)) return null;
+  String body = hideOneTimePassword(message.body.replaceAll("\r", "").trim());
+  if (!_oneTimePassword.hasMatch(body) ||
+      !_forPayment.hasMatch(body) && !body.contains(RegExp(r"\bat\b")) ||
+      _otherUseOfPassword.hasMatch(body)) return null;
+  double? amount = _parseAmount(body);
+  if (amount == null || amount <= 0) return null;
+
+  const String name = r"([A-Za-z0-9][^\n;,(]{1,60}?)"
+      r"(?=\s*(?:\n|$|;|,|\(|\.\s|\.$|-\s|\b(?:on|with|using|via|from|through|for|by|is|has|valid|of|and|ending)\b))";
+  String afterAmount = body.substring(
+      RegExp(_currency + _number, caseSensitive: false).firstMatch(body)?.end ??
+          0);
+  String? payee = _firstGroup(body, [
+        r"\bat\s+(?!\d{1,2}[:.]\d|\d{4,}|(?:the|your|our|any)\b)" + name,
+      ]) ??
+      _firstGroup(afterAmount, [
+        r"\b(?:to|towards)\s+(?!\d{3,}|(?:any\w*|bank|block|the|your|report|proceed|complete|authori[sz]e|approve|confirm|a/?c|us|call|pay|verify)\b)" +
+            name,
+      ]);
+  payee = payee?.replaceAll(RegExp(r"\s+"), " ").trim();
+  _AccountMention? mention = _accountMentions(body).firstOrNull;
+  if (payee == null && mention == null || isCardBillPayee(payee)) return null;
+
+  BankAccountType type = mention?.type ??
+      (RegExp(r"\bcredit card\b", caseSensitive: false).hasMatch(body)
+          ? BankAccountType.creditCard
+          : BankAccountType.account);
+  String bank = bankFromHeader(senderHeader(message.sender)!);
+  // These can come from the bank's own sender
+  if (bank == "SBI" && type == BankAccountType.creditCard) bank = "SBI Card";
+  return PaymentAttempt(
+    amount: amount,
+    payee: payee,
+    account: BankAccount(
+      bank: bank,
+      type: bank == "SBI Card" ? BankAccountType.creditCard : type,
+      ending: mention?.ending,
+    ),
+    date: message.date,
+  );
+}
+
+/// The amount of a payment that the bank says didn't go through
+double? parseFailedPayment(BankMessage message) => !isFromApp(message) &&
+        isKnownBank(message.sender) &&
+        RegExp(r"\b(?:declined|failed|unsuccessful|not processed|could not be processed)\b",
+                caseSensitive: false)
+            .hasMatch(message.body)
+    ? _parseAmount(message.body)
+    : null;
 
 // Messages that mention an amount although no money moved (yet)
 final RegExp _notCompleted = RegExp(
