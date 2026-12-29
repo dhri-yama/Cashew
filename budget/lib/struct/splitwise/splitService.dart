@@ -10,13 +10,16 @@ import 'package:budget/struct/bankMessages/categoryPredictor.dart'
     show payeeKey;
 import 'package:budget/struct/databaseGlobal.dart';
 import 'package:budget/struct/languageMap.dart';
+import 'package:budget/struct/settings.dart';
 import 'package:budget/struct/splitwise/splitMath.dart';
 import 'package:budget/struct/splitwise/splitwiseApi.dart';
 import 'package:drift/drift.dart' hide Column;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:intl/intl.dart' show DateFormat;
 
+part 'ownFriends.dart';
 part 'splitwiseSync.dart';
 part 'paybacks.dart';
 
@@ -38,6 +41,10 @@ part 'paybacks.dart';
 const String _notCounted = "0";
 const String splitPrefix = "split:";
 const String _walletsKey = "splitwiseWallets";
+const String _walletName = "Splitwise";
+
+/// For the same account if Splitwise isn't connected
+const String _ownWalletName = "Owed by friends";
 const String _openingTitle = "Balance before Kishmish";
 
 /// Goes up when something changed that isn't in the database
@@ -124,23 +131,24 @@ Future<TransactionWallet?> _findSplitwiseWallet(String currency) async {
   dynamic known = _knownWallets()[currency];
   return wallets.where((wallet) => wallet.walletPk == known).firstOrNull ??
       wallets
-          .where((wallet) =>
-              wallet.name == "Splitwise" ||
-              wallet.name == "Splitwise ${currency.toUpperCase()}")
+          .where((wallet) => [_walletName, _ownWalletName].any((name) =>
+              wallet.name == name ||
+              wallet.name == "$name ${currency.toUpperCase()}"))
           .firstOrNull;
 }
 
 Future<TransactionWallet> _splitwiseWallet(String currency) async {
   TransactionWallet? wallet = await _findSplitwiseWallet(currency);
   if (wallet == null) {
+    String name = isSplitwiseConnected ? _walletName : _ownWalletName;
     List<TransactionWallet> wallets = await database.getAllWallets();
     int rowId = await database.createOrUpdateWallet(
       insert: true,
       TransactionWallet(
         walletPk: "-1",
-        name: wallets.any((wallet) => wallet.name == "Splitwise")
-            ? "Splitwise ${currency.toUpperCase()}"
-            : "Splitwise",
+        name: wallets.any((wallet) => wallet.name == name)
+            ? "$name ${currency.toUpperCase()}"
+            : name,
         colour: "0xFF1CC29F",
         dateCreated: DateTime.now(),
         order: wallets.length,
@@ -496,6 +504,7 @@ Future<void> initSplits() async {
         status: SplitStatus.failed,
         error: Value("$globalAppName was closed while posting."),
       ));
+  await _restoreOwnFriends();
   if (isSplitwiseConnected) await syncSplitwise();
 }
 
@@ -551,10 +560,10 @@ Future<Split> saveSplit({
   return saved;
 }
 
-/// Counts the payment in full again. Also deletes the expense in Splitwise, so
-/// friends don't see it any more.
+/// Counts the payment in full again. If Splitwise is connected, the expense is
+/// deleted there too, so friends don't see it any more.
 Future<void> removeSplit(Split split) async {
-  if (split.isInSplitwise)
+  if (split.isInSplitwise && isSplitwiseConnected)
     await _inNetworkQueue(() async {
       await (await _requireApi()).deleteExpense(split.splitwiseId!);
     });

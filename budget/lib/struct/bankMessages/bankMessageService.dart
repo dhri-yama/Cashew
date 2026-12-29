@@ -1202,7 +1202,7 @@ Future<void> _showNotification(
     Transaction transaction, ({String title, String body}) text,
     {required bool alert}) async {
   bool canSplit =
-      isSplitwiseConnected && !transaction.income && !isOwnMove(transaction);
+      splitFriends().isNotEmpty && !transaction.income && !isOwnMove(transaction);
   if (canSplit) canSplit = await getSplitOf(transaction.transactionPk) == null;
   try {
     await flutterLocalNotificationsPlugin.show(
@@ -1315,6 +1315,12 @@ Future<void> _askAboutPayback(
 Future<void> setSplitwiseSyncInBackground(bool enabled) async {
   if (getPlatform(ignoreEmulation: true) != PlatformOS.isAndroid) return;
   await _channel.invokeMethod("setSyncSplitwise", enabled);
+}
+
+/// Returns whether the Splitwise app is on this phone
+Future<bool> openSplitwiseApp() async {
+  if (getPlatform(ignoreEmulation: true) != PlatformOS.isAndroid) return false;
+  return await _channel.invokeMethod<bool>("openSplitwise") == true;
 }
 
 /// Other categories this transaction could have: first the ones used for

@@ -27,17 +27,20 @@ class PaybackGuess {
   final bool isCertain;
 }
 
-/// What the friend owes the user, or the user owes the friend if negative. Also
-/// counts what isn't in Splitwise yet.
+/// What the friend owes the user, or the user owes the friend if negative. For
+/// friends in Splitwise it says so itself, and only what isn't there yet is
+/// added. For all others it is the sum of what was split.
 double balanceWith(int friendId, String currency, List<Split> splits) {
-  double balance = splitwiseFriends()
+  bool isOwn = !isSplitwiseConnected || isOwnFriend(friendId);
+  double balance = splitFriends()
           .where((friend) => friend.id == friendId)
           .firstOrNull
           ?.balances[currency] ??
       0;
   for (Split split in splits)
-    if (!split.isInSplitwise && !split.removed && split.currency == currency)
-      balance += split.owedBy(friendId);
+    if ((isOwn || !split.isInSplitwise) &&
+        !split.removed &&
+        split.currency == currency) balance += split.owedBy(friendId);
   return roundMoney(balance);
 }
 
@@ -76,9 +79,9 @@ List<Split> _waitingPaybacks(
 /// the other way around
 Future<PaybackGuess?> guessPayback(
     ParsedBankMessage parsed, String? payee) async {
-  if (!isSplitwiseConnected || parsed.isRefund || parsed.isCashWithdrawal)
+  List<SplitwisePerson> friends = splitFriends();
+  if (friends.isEmpty || parsed.isRefund || parsed.isCashWithdrawal)
     return null;
-  List<SplitwisePerson> friends = splitwiseFriends();
   List<Split> splits = await getAllSplits();
   List<Split> waiting =
       _waitingPaybacks(splits, parsed.amount, parsed.isIncome, parsed.date);
@@ -136,8 +139,8 @@ Future<PaybackGuess?> guessPayback(
 /// Turns a payment into a payback. It no longer counts, and the friend's
 /// balance goes down. Runs inside the message queue.
 Future<Split> linkPayback(Transaction payment, int friendId) async {
-  SplitwisePerson me = splitwiseMe()!;
-  String name = splitwiseFriends()
+  SplitwisePerson me = splitMe();
+  String name = splitFriends()
           .where((friend) => friend.id == friendId)
           .firstOrNull
           ?.name ??
@@ -208,16 +211,21 @@ Future<void> notifyPayback(Split split) async {
     body: (isIncome ? "Not counted as income." : "Not counted as spending.") +
         (split.isInSplitwise
             ? " It's already in Splitwise."
-            : " Not in Splitwise yet."),
+            : isSplitwiseConnected
+                ? " Not in Splitwise yet."
+                : ""),
     payload: "openSplit?transactionPk=$splitPrefix${split.splitPk}",
-    actions: {if (!split.isInSplitwise) "post": "Record in Splitwise"},
+    actions: {
+      if (isSplitwiseConnected && !split.isInSplitwise)
+        "post": "Record in Splitwise"
+    },
   );
 }
 
 /// Before a payment from the bank is added as a normal one: Splitwise may have
 /// said earlier that the user paid for it
 Future<Split?> linkExpectedPayment(Transaction payment) async {
-  if (!isSplitwiseConnected || payment.income) return null;
+  if (payment.income) return null;
   DateTime date = payment.dateCreated;
   List<Split> expected = (await getAllSplits())
       .where((split) =>
@@ -247,27 +255,27 @@ Future<void> notifyExpectedPayment(Split split) => showSplitNotification(
       payload: "openSplit?transactionPk=$splitPrefix${split.splitPk}",
     );
 
+/// The same payback, added from the bank's message or by hand before it was in
+/// Splitwise
+Future<Split?> _knownPayback(SplitwiseExpense expense) async {
+  Split split = _newSplit(expense);
+  return (await getAllSplits())
+      .where((other) =>
+          other.isPayback &&
+          !other.isInSplitwise &&
+          other.paybackFriend?.id == split.paybackFriend?.id &&
+          other.currency == expense.currency &&
+          sameMoney(other.cost, expense.cost) &&
+          (toCents(other.myPaid) == 0) == (toCents(split.myPaid) == 0) &&
+          other.date.difference(expense.date).abs() < _paybackWindow)
+      .firstOrNull;
+}
+
 Future<SplitNews?> _takeInPayback(
     SplitwiseExpense expense, SplitShare mine, bool byMe) async {
   Split split = _newSplit(expense);
   int? friendId = split.paybackFriend?.id;
   bool isIncome = toCents(mine.paid) == 0;
-
-  // Added from the bank's message before it was in Splitwise
-  Split? known = (await getAllSplits())
-      .where((other) =>
-          other.isPayback &&
-          !other.isInSplitwise &&
-          other.paybackFriend?.id == friendId &&
-          other.currency == expense.currency &&
-          sameMoney(other.cost, expense.cost) &&
-          (toCents(other.myPaid) == 0) == isIncome &&
-          other.date.difference(expense.date).abs() < _paybackWindow)
-      .firstOrNull;
-  if (known != null) {
-    await _saveAligned(_withExpense(known, expense));
-    return null;
-  }
 
   List<Transaction> possible = await _findPayments(
       expense.cost, expense.currency, expense.date,
@@ -361,7 +369,9 @@ Future<void> recordPayback(
     required double amount,
     required String currency,
     required bool byFriend}) async {
-  SplitwisePerson me = splitwiseMe()!;
+  SplitwisePerson me = splitMe();
+  // Friends who aren't linked can't be posted
+  bool post = isSplitwiseConnected && !isOwnFriend(friend.id);
   List<SplitShare> shares = [
     SplitShare(
       id: me.id,
@@ -386,7 +396,7 @@ Future<void> recordPayback(
           currency: currency,
           date: DateTime.now(),
           isPayback: true,
-          status: SplitStatus.posting,
+          status: post ? SplitStatus.posting : SplitStatus.notPosted,
           sharesJson: encodeShares(shares),
           debtsJson: encodeDebts(debtsOf(shares)),
           question: SplitQuestion.answered,
@@ -395,5 +405,5 @@ Future<void> recordPayback(
         ));
         await _reconcile();
       }));
-  await postSplit(splitPk);
+  if (post) await postSplit(splitPk);
 }

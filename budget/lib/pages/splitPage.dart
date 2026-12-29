@@ -51,11 +51,6 @@ Future<bool> openSplitPayload(BuildContext context, String payload) async {
 Future<bool> openSplitFor(BuildContext context, Transaction transaction) async {
   Split? split = await getSplitOf(transaction.transactionPk);
   if (!context.mounted) return false;
-  if (split == null && !isSplitwiseConnected) {
-    // The friends come from there
-    await pushRoute(context, ConnectSplitwisePage());
-    if (!isSplitwiseConnected || !context.mounted) return false;
-  }
   return await pushRoute(
           context,
           split == null
@@ -85,9 +80,10 @@ class SplitPage extends StatefulWidget {
 
 class _SplitPageState extends State<SplitPage> {
   late final double total = paidAmount(widget.transaction);
-  final SplitwisePerson me = splitwiseMe()!;
-  final List<SplitwisePerson> friends = splitwiseFriends();
-  final List<SplitwiseGroup> groups = splitwiseGroups();
+  final SplitwisePerson me = splitMe();
+  final List<SplitwisePerson> friends = splitFriends();
+  final List<SplitwiseGroup> groups = splitGroups();
+  final bool connected = isSplitwiseConnected;
   final Map<int, TextEditingController> amounts = {};
   final Map<int, TextEditingController> parts = {};
 
@@ -254,7 +250,18 @@ class _SplitPageState extends State<SplitPage> {
     return group == null ? who : "$who ($group)";
   }
 
-  Future<void> save({required bool post}) async {
+  Future<void> addNewFriend() async {
+    SplitwisePerson? friend = await askForNewFriend(context);
+    if (friend == null || !mounted) return;
+    setState(() {
+      friends.add(friend);
+      chosen.add(friend);
+      search = "";
+    });
+  }
+
+  /// With [inSplitwise] the user then adds it in the Splitwise app
+  Future<void> save({required bool post, bool inSplitwise = false}) async {
     if (saving || problem != null) return;
     setState(() => saving = true);
     Map<int, double> shares = this.shares;
@@ -280,6 +287,7 @@ class _SplitPageState extends State<SplitPage> {
         description: post ? "Posting to Splitwise" : "Saved in $globalAppName",
         icon: Icons.group_rounded,
       ));
+      if (inSplitwise) await addInSplitwise(saved);
       if (mounted) popRoute(context, true);
     } catch (e) {
       openSnackbar(SnackbarMessage(
@@ -353,22 +361,26 @@ class _SplitPageState extends State<SplitPage> {
             children: [
               Button(
                 label: problem ??
-                    (isInSplitwise
-                        ? "Update in Splitwise"
-                        : "Post to Splitwise"),
+                    (!connected
+                        ? "Save"
+                        : isInSplitwise
+                            ? "Update in Splitwise"
+                            : "Post to Splitwise"),
                 disabled: problem != null || saving,
                 expandedLayout: true,
-                onTap: () => save(post: true),
+                onTap: () => save(post: connected),
               ),
-              if (!isInSplitwise) ...[
+              if (!connected || !isInSplitwise) ...[
                 SizedBox(height: 8),
                 Button(
-                  label: "Save without posting",
+                  label: connected
+                      ? "Save without posting"
+                      : "Save and add in Splitwise",
                   disabled: problem != null || saving,
                   expandedLayout: true,
                   color: Theme.of(context).colorScheme.secondaryContainer,
                   textColor: Theme.of(context).colorScheme.onSecondaryContainer,
-                  onTap: () => save(post: false),
+                  onTap: () => save(post: false, inSplitwise: !connected),
                 ),
               ],
             ],
@@ -442,7 +454,9 @@ class _SplitPageState extends State<SplitPage> {
           ),
         if (others.isEmpty)
           SplitText(people().isEmpty
-              ? "Add friends in Splitwise first, then open this again."
+              ? connected
+                  ? "Add friends in Splitwise first, then open this again."
+                  : "Add the friends who were there."
               : search == ""
                   ? "Everyone is chosen."
                   : "Nobody with that name."),
@@ -452,10 +466,28 @@ class _SplitPageState extends State<SplitPage> {
             icon: Icons.radio_button_unchecked_rounded,
             onTap: () => toggle(person),
           ),
+        if (!connected && groupId == null)
+          SplitRow(
+            title: "Add a friend",
+            icon: Icons.person_add_rounded,
+            onTap: addNewFriend,
+          ),
         SizedBox(height: 150),
       ],
     );
   }
+}
+
+/// Copies what has to be typed, and opens Splitwise. An expense can't be filled
+/// in there from another app.
+Future<void> addInSplitwise(Split split) async {
+  copyToClipboard(describeForSplitwise(split), showSnackbar: false);
+  openSnackbar(SnackbarMessage(
+    title: "Copied",
+    description: "Add it in Splitwise with these amounts",
+    icon: Icons.copy_rounded,
+  ));
+  if (!await openSplitwiseApp()) openUrl("https://secure.splitwise.com/");
 }
 
 /// Who owes what of one expense, and whether it is in Splitwise
@@ -502,9 +534,7 @@ class _SplitDetailsPageState extends State<SplitDetailsPage> {
   Future<void> edit(Split split) async {
     Transaction payment = await database.getTransactionFromPk(split.paymentFk!);
     if (!mounted) return;
-    if (!isSplitwiseConnected) await pushRoute(context, ConnectSplitwisePage());
-    if (mounted && isSplitwiseConnected)
-      pushRoute(context, SplitPage(transaction: payment, split: split));
+    pushRoute(context, SplitPage(transaction: payment, split: split));
   }
 
   void remove(Split split) {
@@ -518,7 +548,9 @@ class _SplitDetailsPageState extends State<SplitDetailsPage> {
         else
           "Your share no longer counts as spending.",
         if (split.isInSplitwise)
-          "It is also deleted in Splitwise, for everyone.",
+          isSplitwiseConnected
+              ? "It is also deleted in Splitwise, for everyone."
+              : "It stays in Splitwise.",
       ].join(" "),
       onCancelLabel: "Cancel",
       onCancel: () => popRoute(context),
@@ -602,28 +634,36 @@ class _SplitDetailsPageState extends State<SplitDetailsPage> {
               splitDate(split),
               if (group != null) "in $group",
             ].join(", ")),
-            SplitRow(
-              title: statusText(split),
-              icon: statusIcon(split),
-              trailingWidget: split.removed
-                  ? null
-                  : switch (split.status) {
-                      SplitStatus.notPosted => Button(
-                          label: "Post to Splitwise",
-                          onTap: () => postSplit(split.splitPk),
-                        ),
-                      SplitStatus.failed => Button(
-                          label: "Retry",
-                          onTap: () => postSplit(split.splitPk),
-                        ),
-                      SplitStatus.posting => SizedBox(
-                          width: 20,
-                          height: 20,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        ),
-                      SplitStatus.posted => null,
-                    },
-            ),
+            if (!isSplitwiseConnected && !split.isInSplitwise)
+              SplitRow(
+                title: "Add in Splitwise",
+                subtitle: "Copies the amounts and opens Splitwise",
+                icon: Icons.copy_rounded,
+                onTap: () => addInSplitwise(split),
+              )
+            else
+              SplitRow(
+                title: statusText(split),
+                icon: statusIcon(split),
+                trailingWidget: split.removed || !isSplitwiseConnected
+                    ? null
+                    : switch (split.status) {
+                        SplitStatus.notPosted => Button(
+                            label: "Post to Splitwise",
+                            onTap: () => postSplit(split.splitPk),
+                          ),
+                        SplitStatus.failed => Button(
+                            label: "Retry",
+                            onTap: () => postSplit(split.splitPk),
+                          ),
+                        SplitStatus.posting => SizedBox(
+                            width: 20,
+                            height: 20,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          ),
+                        SplitStatus.posted => null,
+                      },
+              ),
             if (split.removed)
               SplitText(
                   "You deleted this payment here, so it doesn't count. It is still in Splitwise."),

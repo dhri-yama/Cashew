@@ -60,6 +60,13 @@ class MainActivity: FlutterFragmentActivity() {
                         call.argument<String>("sender")!!
                     )
                 )
+                "openSplitwise" -> {
+                    // The website is opened instead if the app isn't installed
+                    val intent =
+                        packageManager.getLaunchIntentForPackage("com.Splitwise.SplitwiseMobile")
+                    if (intent != null) startActivity(intent)
+                    result.success(intent != null)
+                }
                 "isReadingNotifications" ->
                     result.success(PaymentNotificationListener.isEnabled(this))
                 "setReadNotifications" -> {
