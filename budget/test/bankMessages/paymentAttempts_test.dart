@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'package:budget/database/tables.dart';
 import 'package:budget/struct/bankMessages/bankMessageParser.dart';
 import 'package:budget/struct/bankMessages/bankMessageService.dart';
+import 'package:budget/struct/bankMessages/knownShops.dart';
 import 'package:budget/struct/databaseGlobal.dart';
 import 'package:budget/struct/settings.dart';
 import 'package:drift/drift.dart' hide isNull, isNotNull;
@@ -103,6 +104,18 @@ void main() {
         account
       ), reason: body);
     }
+  });
+
+  test("the user's own message about a Blinkit order", () {
+    // The code and the card's digits are made up
+    BankMessage message = from(
+        "VM-SBICRD-S",
+        "507357  is the OTP for Trxn. of INR 222.00 at BLINK COMM with your credit card ending 1749. OTP is valid for 8 mins. Do not share it with anyone - SBI Card",
+        now);
+    expect(describeSkippedMessage(message),
+        "OTP for ₹222 to Blinkit, SBI Card 1749");
+    expect(hideOneTimePassword(message.body), startsWith("••••••  is the OTP"));
+    expect(findKnownShop("BLINK COMM")?.type, ShopType.groceries);
   });
 
   test("other messages with or without a password", () {
