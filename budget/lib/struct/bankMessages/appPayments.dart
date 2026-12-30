@@ -59,7 +59,8 @@ Future<bool> _mergeWithOtherSource(BankMessage message,
       .get();
   for (Transaction other in nearby) {
     if ((paidAmount(other) - parsed.amount).abs() >= 0.01) continue;
-    if (other.note.contains(_orderNote)) continue;
+    if (other.note.contains(_orderNote) || other.note.contains(_attemptNote))
+      continue;
     // Completed already, so this is another payment
     if (other.note.contains(_bankAndAppNote)) continue;
     if (fromApp == other.note.contains(_appNote)) continue;

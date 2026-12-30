@@ -502,6 +502,8 @@ Future<BankMessage?> findMessageOf(Transaction transaction) async {
   bool fits(BankMessage message) {
     if (transaction.note.contains(_orderNote))
       return parseOrderMessage(message) != null;
+    if (transaction.note.contains(_attemptNote))
+      return parsePaymentAttempt(message) != null;
     ParsedBankMessage? parsed = parseBankMessage(message);
     if (parsed == null || parsed.isIncome != transaction.income) return false;
     if (reference != null && parsed.reference != null)

@@ -225,7 +225,7 @@ const Map<ShopType, Map<String, String>> knownBrands = {
         "bb now|bbdaily|bbnow|big basket|bigbasket|innovative retail concept"
             "|supermarket grocery suppl",
     "Bismi": "bismi hyper",
-    "Blinkit": "blink commerce|blinkit|grofers",
+    "Blinkit": "blink com|blink commerce|blinkit|grofers",
     "CityMall": "citymall",
     "Country Delight": "beejapuri|country delight|countrydelight",
     "DealShare": "dealshare",

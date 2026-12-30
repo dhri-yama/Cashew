@@ -178,7 +178,7 @@ class _BankMessagesPageState extends State<BankMessagesPage>
           SettingsContainerSwitch(
             title: "Ask about orders without a payment",
             description:
-                "When a shop's message confirms an order but the bank's message is missing, such as when you paid from a wallet",
+                "When a shop confirms an order or your bank sends an OTP for a payment, but no message says it was paid",
             initialValue: appStateSettings["bankMessagesOrders"] != false,
             onSwitched: (value) => updateSettings("bankMessagesOrders", value,
                 updateGlobalState: false),
@@ -324,7 +324,8 @@ class BankMessagePreviewEntry extends StatelessWidget {
         borderRadius: 15,
         color: getColor(context, "lightDarkAccentHeavyLight"),
         onTap: () {
-          Clipboard.setData(ClipboardData(text: message.body));
+          Clipboard.setData(
+              ClipboardData(text: hideOneTimePassword(message.body)));
           openSnackbar(SnackbarMessage(
             title: "Copied message",
             icon: Icons.copy_rounded,
@@ -338,7 +339,7 @@ class BankMessagePreviewEntry extends StatelessWidget {
             children: [
               TextFont(
                 text: parsed == null
-                    ? "Skipped"
+                    ? describeSkippedMessage(message) ?? "Skipped"
                     : describeParsedBankMessage(parsed),
                 fontSize: 17,
                 fontWeight: FontWeight.bold,
@@ -358,7 +359,10 @@ class BankMessagePreviewEntry extends StatelessWidget {
                 textColor: getColor(context, "textLight"),
               ),
               SizedBox(height: 6),
-              TextFont(text: message.body, fontSize: 13, maxLines: 8),
+              TextFont(
+                  text: hideOneTimePassword(message.body),
+                  fontSize: 13,
+                  maxLines: 8),
             ],
           ),
         ),

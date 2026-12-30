@@ -78,7 +78,7 @@ class TransactionMessage extends StatelessWidget {
       children: [
         if (message != null)
           SelectableText(
-            message!.body,
+            hideOneTimePassword(message!.body),
             style: TextStyle(
               fontSize: 16,
               color: getColor(context, "black"),

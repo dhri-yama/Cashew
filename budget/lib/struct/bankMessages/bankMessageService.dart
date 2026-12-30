@@ -194,11 +194,20 @@ Future<void> requestBatteryUnrestricted() =>
 Future<void> scanMissedBankMessages() async {
   if (!bankMessagesEnabled) return;
   int now = DateTime.now().millisecondsSinceEpoch;
-  int since = sharedPreferences.getInt(_lastScanKey) ?? now;
+  // Overlap a little, messages that were already added are skipped
+  DateTime since = DateTime.fromMillisecondsSinceEpoch(
+          sharedPreferences.getInt(_lastScanKey) ?? now)
+      .subtract(Duration(minutes: 10));
+  // Android 17 can hide messages with a one-time password for three hours
+  DateTime hidden = DateTime.now().subtract(Duration(hours: 4));
   try {
-    // Overlap a little, messages that were already added are skipped
-    await addFromBankMessages(await _readInbox(
-        DateTime.fromMillisecondsSinceEpoch(since - 10 * 60 * 1000)));
+    await addFromBankMessages([
+      for (BankMessage message
+          in await _readInbox(since.isBefore(hidden) ? since : hidden))
+        if (!message.date.isBefore(since) ||
+            parsePaymentAttempt(message) != null)
+          message
+    ]);
     await sharedPreferences.setInt(_lastScanKey, now);
   } on PlatformException catch (e) {
     print("Could not read messages: " + e.toString());
@@ -541,6 +550,7 @@ Future<AddedBankTransaction?> _addOwnMove(
   Transaction transaction = await database.getTransactionFromRowId(rowId);
   await _markSeen(message, parsed);
   await _rememberAutomaticLabel(transaction);
+  await _settleOrderWith(transaction);
 
   if (otherSide != null) {
     // Only what the bank's number proves, not what merely fits
@@ -1120,6 +1130,17 @@ String _formatRupees(double value) =>
     NumberFormat(value == value.roundToDouble() ? "#,##0" : "#,##0.00", "en")
         .format(value);
 
+/// Null if there is nothing to say about a message that no payment was read from
+String? describeSkippedMessage(BankMessage message) {
+  PaymentAttempt? attempt = parsePaymentAttempt(message);
+  if (attempt == null) return null;
+  String? shop = attempt.payee == null
+      ? null
+      : findKnownShop(attempt.payee!)?.name ?? _readablePayee(attempt.payee);
+  return "OTP for ${_formatRupees(attempt.amount)}"
+      "${shop == null ? "" : " to $shop"}, ${attempt.account.name}";
+}
+
 String describeParsedBankMessage(ParsedBankMessage parsed) {
   if (parsed.ownMove == OwnMove.cardBill)
     return _formatRupees(parsed.amount) + " credit card bill, not counted";
@@ -1201,8 +1222,9 @@ Future<void> _notify(AddedBankTransaction added) async {
 Future<void> _showNotification(
     Transaction transaction, ({String title, String body}) text,
     {required bool alert}) async {
-  bool canSplit =
-      splitFriends().isNotEmpty && !transaction.income && !isOwnMove(transaction);
+  bool canSplit = splitFriends().isNotEmpty &&
+      !transaction.income &&
+      !isOwnMove(transaction);
   if (canSplit) canSplit = await getSplitOf(transaction.transactionPk) == null;
   try {
     await flutterLocalNotificationsPlugin.show(

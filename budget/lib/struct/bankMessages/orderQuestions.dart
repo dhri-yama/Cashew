@@ -3,9 +3,12 @@ part of 'bankMessageService.dart';
 // Orders paid from a wallet, for example, never show up in the bank's messages.
 // If a shop confirms an order and no payment for it is found, a notification asks
 // for the amount.
+// The same happens for a one-time password for a payment, when the bank doesn't
+// tell afterwards that it was paid.
 
 const String _ordersKey = "bankMessagesOrders";
 const String _orderNote = "\nAdded after an order message";
+const String _attemptNote = "\nAdded after an OTP message";
 const String _orderPrefix = "order:";
 const String _addAction = "add";
 const String _amountAction = "amount";
@@ -15,7 +18,7 @@ const String _notPurchaseAction = "notPurchase";
 /// The bank's message usually arrives within minutes. Until then don't ask.
 const Duration _waitForBank = Duration(minutes: 10);
 
-enum OrderState { asked, paidFromBank, added, notPurchase }
+enum OrderState { asked, paidFromBank, added, notPurchase, failed }
 
 class OrderQuestion {
   OrderQuestion({
@@ -29,6 +32,9 @@ class OrderQuestion {
     this.categoryPk,
     this.state = OrderState.asked,
     this.transactionPk,
+    this.account,
+    this.isAttempt = false,
+    this.lastDate,
   });
 
   final String id;
@@ -44,6 +50,18 @@ class OrderQuestion {
   OrderState state;
   String? transactionPk;
 
+  /// What it was paid with, if a one-time password told
+  BankAccount? account;
+
+  /// From a one-time password, not from a shop
+  final bool isAttempt;
+
+  /// If the one-time password was sent again
+  DateTime? lastDate;
+
+  /// The bank's message is expected after this
+  DateTime get waitsSince => lastDate ?? date;
+
   Map<String, dynamic> toJson() => {
         "id": id,
         "shop": shop,
@@ -55,6 +73,14 @@ class OrderQuestion {
         "categoryPk": categoryPk,
         "state": state.name,
         "transactionPk": transactionPk,
+        if (account case BankAccount account)
+          "account": {
+            "bank": account.bank,
+            "type": account.type.name,
+            "ending": account.ending,
+          },
+        "isAttempt": isAttempt,
+        "lastDate": lastDate?.millisecondsSinceEpoch,
       };
 
   static OrderQuestion fromJson(Map<String, dynamic> json) => OrderQuestion(
@@ -68,6 +94,17 @@ class OrderQuestion {
         categoryPk: json["categoryPk"],
         state: OrderState.values.byName(json["state"]),
         transactionPk: json["transactionPk"],
+        account: json["account"] == null
+            ? null
+            : BankAccount(
+                bank: json["account"]["bank"],
+                type: BankAccountType.values.byName(json["account"]["type"]),
+                ending: json["account"]["ending"],
+              ),
+        isAttempt: json["isAttempt"] ?? false,
+        lastDate: json["lastDate"] == null
+            ? null
+            : DateTime.fromMillisecondsSinceEpoch(json["lastDate"]),
       );
 }
 
@@ -85,6 +122,10 @@ Future<void> _considerOrder(BankMessage message) async {
   if (appStateSettings["bankMessagesOrders"] == false) return;
   // Asking about something from days ago would only be confusing
   if (DateTime.now().difference(message.date) > Duration(hours: 24)) return;
+  if (parsePaymentAttempt(message) case PaymentAttempt attempt)
+    return await _considerAttempt(message, attempt);
+  if (parseFailedPayment(message) case double amount)
+    return await _dropFailedAttempt(message, amount);
   ShopOrder? order = parseOrderMessage(message);
   if (order == null) return;
 
@@ -123,7 +164,94 @@ Future<void> _considerOrder(BankMessage message) async {
   if (payment == null) await _askAboutOrder(question, alert: true);
 }
 
+Future<void> _considerAttempt(
+    BankMessage message, PaymentAttempt attempt) async {
+  KnownShop? known =
+      attempt.payee == null ? null : findKnownShop(attempt.payee!);
+  String? shop = known?.name ?? _readablePayee(attempt.payee);
+  List<OrderQuestion> orders = loadOrderQuestions();
+
+  bool isSameAttempt(OrderQuestion earlier) {
+    if (!earlier.isAttempt ||
+        earlier.amount != attempt.amount ||
+        earlier.shop != shop ||
+        earlier.account?.ending != attempt.account.ending) return false;
+    const Duration tolerance = Duration(seconds: 30);
+    // Read again from the inbox
+    if (!attempt.date.isBefore(earlier.date.subtract(tolerance)) &&
+        !attempt.date.isAfter(earlier.waitsSince.add(tolerance))) return true;
+    // Sent again
+    return earlier.state == OrderState.asked &&
+        attempt.date.difference(earlier.waitsSince).abs() <
+            Duration(minutes: 15);
+  }
+
+  // The shop may have written first
+  bool isOrderFor(OrderQuestion earlier) =>
+      !earlier.isAttempt &&
+      earlier.state == OrderState.asked &&
+      shop != null &&
+      earlier.shop == shop &&
+      (earlier.amount == null || earlier.amount == attempt.amount) &&
+      attempt.date.difference(earlier.date).abs() < Duration(hours: 1);
+
+  OrderQuestion? same = orders.where(isSameAttempt).firstOrNull ??
+      orders.where(isOrderFor).firstOrNull;
+  if (same != null) {
+    if (same.state != OrderState.asked ||
+        same.account != null && !attempt.date.isAfter(same.waitsSince)) return;
+    same.amount = attempt.amount;
+    same.account = attempt.account;
+    if (attempt.date.isAfter(same.waitsSince)) same.lastDate = attempt.date;
+    await _saveOrderQuestions(orders);
+    return await _askAboutOrder(same, alert: true);
+  }
+
+  OrderQuestion question = OrderQuestion(
+    // Nothing of the password is kept
+    id: "${message.date.millisecondsSinceEpoch}-"
+        "${hideOneTimePassword(message.body).hashCode.toUnsigned(32)}",
+    shop: shop,
+    isQuick: false,
+    sender: senderHeader(message.sender)!,
+    reference: null,
+    date: attempt.date,
+    amount: attempt.amount,
+    account: attempt.account,
+    isAttempt: true,
+  );
+  Transaction? payment = await _findPaymentFor(question, orders);
+  if (payment != null) {
+    question.state = OrderState.paidFromBank;
+    question.transactionPk = payment.transactionPk;
+  }
+  await _saveOrderQuestions([question, ...orders]);
+  if (payment == null) await _askAboutOrder(question, alert: true);
+}
+
+Future<void> _dropFailedAttempt(BankMessage message, double amount) async {
+  List<OrderQuestion> orders = loadOrderQuestions();
+  OrderQuestion? failed = orders
+      .where((order) =>
+          order.isAttempt &&
+          order.state == OrderState.asked &&
+          order.amount == amount &&
+          !order.waitsSince.isAfter(message.date) &&
+          message.date.difference(order.waitsSince) < Duration(minutes: 30))
+      .firstOrNull;
+  if (failed == null) return;
+  failed.state = OrderState.failed;
+  await _saveOrderQuestions(orders);
+  await _hideOrderQuestion(failed);
+}
+
 bool _isSameOrder(OrderQuestion earlier, ShopOrder order) {
+  // Shops say when an order was placed, so this is about another one
+  if (earlier.state == OrderState.failed ||
+      earlier.isAttempt &&
+          !order.isQuick &&
+          order.amount != null &&
+          order.amount != earlier.amount) return false;
   if (earlier.shop != order.shop) return false;
   if (order.shop == null && earlier.sender != order.sender) return false;
   if (earlier.reference != null && order.reference != null)
@@ -148,13 +276,16 @@ bool _isFromShop(Transaction transaction, String shop) {
 
 /// How well a payment fits an order. 0 if it doesn't.
 int _fit(Transaction payment, OrderQuestion order) {
-  if (payment.income || payment.categoryFk == "0") return 0;
+  if (payment.income || payment.categoryFk == "0" && !order.isAttempt) return 0;
   Duration after = payment.dateCreated.difference(order.date);
-  if (after < -(order.isQuick ? Duration(hours: 3) : Duration(days: 10)) ||
-      after > (order.isQuick ? Duration(hours: 2) : Duration(days: 1)))
+  if (order.isAttempt
+      ? after < -Duration(hours: 4) || after > Duration(days: 1)
+      : after < -(order.isQuick ? Duration(hours: 3) : Duration(days: 10)) ||
+          after > (order.isQuick ? Duration(hours: 2) : Duration(days: 1)))
     return 0;
   bool sameAmount = order.amount != null &&
       (paidAmount(payment) - order.amount!).abs() < 0.01;
+  if (order.isAttempt) return sameAmount ? _fitOfAttempt(payment, order) : 0;
   // Part may be paid differently, so another amount can still be this order
   if (order.shop != null && _isFromShop(payment, order.shop!))
     return sameAmount ? 4 : 3;
@@ -167,6 +298,20 @@ int _fit(Transaction payment, OrderQuestion order) {
           after.abs() < _waitForBank
       ? 1
       : 0;
+}
+
+/// For a payment of the same amount
+int _fitOfAttempt(Transaction payment, OrderQuestion order) {
+  if (order.shop != null && _isFromShop(payment, order.shop!)) return 4;
+  // Only the shop's name can tell that an earlier payment is this one. Android
+  // can hold back one-time passwords for hours.
+  if (payment.dateCreated.isBefore(order.date.subtract(Duration(minutes: 2))))
+    return 0;
+  String? paidTo = _shopNameOf(payment);
+  bool isOtherShop = paidTo != null &&
+      order.shop != null &&
+      findKnownShop(order.shop!)?.name != null;
+  return isOtherShop ? 0 : 2;
 }
 
 Future<Transaction?> _findPaymentFor(
@@ -261,6 +406,13 @@ Future<void> _hideOrderQuestion(OrderQuestion order) async {
 ({String title, String body}) describeOrderQuestion(
     OrderQuestion order, TransactionCategory? category) {
   String label = category == null ? "" : " Category: ${category.name}.";
+  if (order.isAttempt)
+    return (
+      title: "Add ${_formatRupees(order.amount!)}"
+          "${order.shop == null ? "" : " from ${order.shop}"}?",
+      body: "You got an OTP for ${order.account?.name ?? "this payment"}, but "
+          "no message that it was paid.$label",
+    );
   if (order.amount != null)
     return (
       title: "Add ${_formatRupees(order.amount!)} from "
@@ -345,14 +497,15 @@ Future<void> _askAboutOrder(OrderQuestion order,
                 AndroidNotificationActionInput(label: "Type a category")
               ],
             ),
-          AndroidNotificationAction(_notPurchaseAction, "Not a purchase",
+          AndroidNotificationAction(_notPurchaseAction,
+              order.isAttempt ? "I didn't pay" : "Not a purchase",
               cancelNotification: false),
         ],
       ),
     );
     String payload = "orderQuestion?transactionPk=$_orderPrefix${order.id}";
     int id = _orderNotificationId(order);
-    DateTime time = order.date.add(_waitForBank);
+    DateTime time = order.waitsSince.add(_waitForBank);
     if (time.isAfter(DateTime.now().add(Duration(seconds: 5))))
       await flutterLocalNotificationsPlugin.zonedSchedule(
         id,
@@ -424,7 +577,7 @@ Future<void> _handleOrderAction(String id, String action, String? input) async {
     added.transaction,
     (
       title: "${_formatRupees(order.amount!)} added as ${added.category.name}",
-      body: "${order.shop ?? "Online order"}. Not from your bank's messages.",
+      body: "${added.transaction.name}. Not from your bank's messages.",
     ),
     alert: false,
   );
@@ -438,14 +591,25 @@ Future<AddedBankTransaction> _addOrder(OrderQuestion order) async {
     insert: true,
     Transaction(
       transactionPk: "-1",
-      name: order.shop ?? "Online order",
+      name: order.shop ?? (order.isAttempt ? "Card payment" : "Online order"),
       amount: -order.amount!,
       // Like a bank message, so that a changed label is remembered for the shop
-      note: _notePrefix + (order.shop ?? "unknown payee") + _orderNote,
+      note: _notePrefix +
+          (order.shop ?? "unknown payee") +
+          (order.account == null ? "" : _accountLine + order.account!.name) +
+          (order.isAttempt ? _attemptNote : _orderNote),
       categoryFk: category.mainCategoryPk ?? category.categoryPk,
       subCategoryFk:
           category.mainCategoryPk == null ? null : category.categoryPk,
-      walletFk: await _selectedRupeeAccount(),
+      walletFk: await _accountFor(ParsedBankMessage(
+        amount: order.amount!,
+        isIncome: false,
+        payee: order.shop,
+        reference: null,
+        accountEnding: order.account?.ending,
+        account: order.account,
+        date: order.date,
+      )),
       dateCreated: order.date,
       income: false,
       paid: true,
