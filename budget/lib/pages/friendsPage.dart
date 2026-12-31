@@ -7,6 +7,7 @@ import 'package:budget/struct/splitwise/splitMath.dart';
 import 'package:budget/struct/splitwise/splitService.dart';
 import 'package:budget/struct/splitwise/splitwiseApi.dart';
 import 'package:budget/widgets/button.dart';
+import 'package:budget/widgets/contactChoices.dart';
 import 'package:budget/widgets/framework/pageFramework.dart';
 import 'package:budget/widgets/framework/popupFramework.dart';
 import 'package:budget/widgets/globalSnackbar.dart';
@@ -250,7 +251,7 @@ class _FriendsPageState extends State<FriendsPage> {
             SplitRow(
               title: "Add a friend",
               icon: Icons.person_add_rounded,
-              onTap: () => askForNewFriend(context),
+              onTap: () => pushRoute(context, AddFriendPage()),
             ),
           if (groups.isNotEmpty || !connected && friends.isNotEmpty)
             SplitHeading("Groups"),
@@ -701,13 +702,47 @@ Future<bool> showProblem(Future<void> Function() action) async {
   }
 }
 
-Future<SplitwisePerson?> askForNewFriend(BuildContext context) async {
-  String? name =
-      await askForText(context, title: "Friend's name", capitalizeWords: true);
-  SplitwisePerson? friend;
-  if (name != null)
-    await showProblem(() async => friend = await addFriend(name));
-  return friend;
+/// Picks a contact or types a name. Pops with the new friend.
+class AddFriendPage extends StatefulWidget {
+  const AddFriendPage({super.key});
+
+  @override
+  State<AddFriendPage> createState() => _AddFriendPageState();
+}
+
+class _AddFriendPageState extends State<AddFriendPage> {
+  String search = "";
+
+  Future<void> add(String name, List<String> phones) async {
+    SplitwisePerson? friend;
+    await showProblem(
+        () async => friend = await addFriend(name, phones: phones));
+    if (friend != null && mounted) popRoute(context, friend);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return PageFramework(
+      dragDownToDismiss: true,
+      title: "Add a friend",
+      resizeToAvoidBottomInset: true,
+      listWidgets: [
+        TextInput(
+          labelText: "Search contacts or type a name",
+          icon: Icons.search_rounded,
+          textCapitalization: TextCapitalization.words,
+          onChanged: (value) => setState(() => search = value),
+        ),
+        ContactChoices(
+          search: search,
+          friends: splitFriends(),
+          onContact: (contact) => add(contact.name, contact.numbers),
+          onName: (name) => add(name, []),
+        ),
+        SizedBox(height: 40),
+      ],
+    );
+  }
 }
 
 Future<void> linkToSplitwise(
@@ -808,6 +843,15 @@ class _EditGroupPageState extends State<EditGroupPage> {
                 ? chosen.remove(friend.id)
                 : chosen.add(friend.id)),
           ),
+        SplitRow(
+          title: "Add a friend",
+          icon: Icons.person_add_rounded,
+          onTap: () async {
+            dynamic friend = await pushRoute(context, AddFriendPage());
+            if (friend is SplitwisePerson && mounted)
+              setState(() => chosen.add(friend.id));
+          },
+        ),
         SizedBox(height: 10),
         Padding(
           padding: const EdgeInsetsDirectional.symmetric(horizontal: 18),

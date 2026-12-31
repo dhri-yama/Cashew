@@ -8,6 +8,8 @@
   <uses-permission android:name="com.android.vending.BILLING" />
   <uses-permission android:name="android.permission.RECEIVE_SMS"/>
   <uses-permission android:name="android.permission.READ_SMS"/>
+  <!-- To pick who a payment is split with -->
+  <uses-permission android:name="android.permission.READ_CONTACTS"/>
   <!-- Where a payment was made, to guess its category -->
   <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"/>
   <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>

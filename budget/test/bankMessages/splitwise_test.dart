@@ -6,6 +6,7 @@ import 'package:budget/struct/bankMessages/bankMessageParser.dart';
 import 'package:budget/struct/bankMessages/bankMessageService.dart';
 import 'package:budget/struct/databaseGlobal.dart';
 import 'package:budget/struct/settings.dart';
+import 'package:budget/struct/splitwise/phoneContacts.dart';
 import 'package:budget/struct/splitwise/splitMath.dart';
 import 'package:budget/struct/splitwise/splitService.dart';
 import 'package:budget/struct/splitwise/splitwiseApi.dart';
@@ -807,6 +808,49 @@ void main() {
       expect(
           (await add(received("rahul@okhdfc", 200))).split?.isPayback, isTrue);
       expect(await owes(friend.id), 0);
+    });
+
+    test("contacts are found by name and number, without friends", () async {
+      List<PhoneContact> contacts = contactsFromRows([
+        ["1", "Neha Verma", "+91 98765 43210"],
+        ["1", "Neha Verma", "098765 43210"],
+        ["2", "Asha", "9000000001"],
+        ["3", "Sneha", "9000000002"],
+        ["4", "+919000000003", "9000000003"],
+        ["5", "Office", "1800"],
+      ]);
+      expect(contacts.map((contact) => contact.name),
+          ["Asha", "Neha Verma", "Office", "Sneha"]);
+      expect(contacts[1].numbers, ["9876543210"]);
+      List<String> find(String search) => [
+            for (PhoneContact contact
+                in findContacts(contacts, splitFriends(), search))
+              contact.name
+          ];
+      // Asha is a friend already
+      expect(find(""), ["Neha Verma", "Office", "Sneha"]);
+      expect(find("neha"), ["Neha Verma", "Sneha"]);
+      expect(find("98765 4"), ["Neha Verma"]);
+      await addFriend("Neha", phones: contacts[1].numbers);
+      expect(find("neha"), ["Sneha"]);
+    });
+
+    test("two contacts with the same name are two friends", () async {
+      SplitwisePerson second = await addFriend("Asha", phones: ["9000000001"]);
+      expect(second.name, "Asha (0001)");
+      expect(splitFriends().length, 3);
+    });
+
+    test("money from a contact's phone number is their payback", () async {
+      SplitwisePerson neha =
+          await addFriend("Neha Flatmate", phones: ["9876543210"]);
+      await renameFriend(neha.id, "Neha");
+      expect(splitFriends().last.phones, ["9876543210"]);
+      await splitWith(payment, {neha: 450}, mine: 450);
+      AddedBankTransaction added = await add(received("9876543210@ybl", 450));
+      expect(added.split?.paybackFriend?.id, neha.id);
+      expect(await counted(income: true), 0);
+      expect(await owes(neha.id), 0);
     });
 
     test("cash and undoing", () async {

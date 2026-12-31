@@ -5,10 +5,12 @@ import 'package:budget/pages/friendsPage.dart';
 import 'package:budget/struct/bankMessages/bankMessageService.dart';
 import 'package:budget/struct/databaseGlobal.dart';
 import 'package:budget/struct/languageMap.dart';
+import 'package:budget/struct/splitwise/phoneContacts.dart';
 import 'package:budget/struct/splitwise/splitMath.dart';
 import 'package:budget/struct/splitwise/splitService.dart';
 import 'package:budget/struct/splitwise/splitwiseApi.dart';
 import 'package:budget/widgets/button.dart';
+import 'package:budget/widgets/contactChoices.dart';
 import 'package:budget/widgets/framework/pageFramework.dart';
 import 'package:budget/widgets/globalSnackbar.dart';
 import 'package:budget/widgets/openPopup.dart';
@@ -65,7 +67,7 @@ bool canBeSplit(Transaction transaction) =>
     transaction.type == null &&
     transaction.categoryFk != "0";
 
-enum SplitMode { equal, amounts, parts }
+enum SplitMode { equal, percent, amounts, parts }
 
 class SplitPage extends StatefulWidget {
   const SplitPage({required this.transaction, this.split, super.key});
@@ -86,6 +88,11 @@ class _SplitPageState extends State<SplitPage> {
   final bool connected = isSplitwiseConnected;
   final Map<int, TextEditingController> amounts = {};
   final Map<int, TextEditingController> parts = {};
+  final Map<int, TextEditingController> percents = {};
+
+  /// Contacts that become friends once the split is saved
+  final Map<int, PhoneContact> newFriends = {};
+  int added = 0;
 
   String currency = "inr";
   int? groupId;
@@ -93,6 +100,7 @@ class _SplitPageState extends State<SplitPage> {
   bool includeMe = true;
   SplitMode mode = SplitMode.equal;
   List<Company> usual = [];
+  final TextEditingController searchField = TextEditingController();
   String search = "";
   bool saving = false;
 
@@ -152,11 +160,16 @@ class _SplitPageState extends State<SplitPage> {
     });
   }
 
+  /// In a group or in Splitwise, everyone has to be added there first
+  bool get canAddFriends => !connected && groupId == null;
+
   @override
   void dispose() {
+    searchField.dispose();
     for (TextEditingController controller in [
       ...amounts.values,
-      ...parts.values
+      ...parts.values,
+      ...percents.values
     ]) controller.dispose();
     super.dispose();
   }
@@ -195,6 +208,15 @@ class _SplitPageState extends State<SplitPage> {
           for (SplitwisePerson person in sharing)
             roundMoney(typed(amounts, person.id))
         ],
+      SplitMode.percent => percentLeft == 0
+          // Without losing a paisa
+          ? splitByParts(total, [
+              for (SplitwisePerson person in sharing) typed(percents, person.id)
+            ])
+          : [
+              for (SplitwisePerson person in sharing)
+                roundMoney(total * typed(percents, person.id) / 100)
+            ],
       SplitMode.parts => splitByParts(total, [
           for (SplitwisePerson person in sharing)
             typed(parts, person.id, empty: 1)
@@ -205,11 +227,24 @@ class _SplitPageState extends State<SplitPage> {
     };
   }
 
+  /// What is missing to 100%, with two digits
+  double get percentLeft => roundMoney(
+      100 - sharing.fold(0, (sum, person) => sum + typed(percents, person.id)));
+
   /// Why it can't be saved yet
   String? get problem {
     if (chosen.isEmpty) return "Pick who was there";
     double sum = shares.values.fold(0, (sum, share) => sum + share);
     if (shares.values.any((share) => share < 0)) return "Check the amounts";
+    if (mode == SplitMode.percent && percentLeft != 0) {
+      String percent = percentLeft
+          .abs()
+          .toStringAsFixed(2)
+          .replaceFirst(RegExp(r"\.?0+$"), "");
+      return percentLeft > 0
+          ? "$percent% left to divide"
+          : "$percent% too much";
+    }
     if (sameMoney(sum, total)) return null;
     return sum < total
         ? "${money(roundMoney(total - sum), currency)} left to divide"
@@ -250,22 +285,41 @@ class _SplitPageState extends State<SplitPage> {
     return group == null ? who : "$who ($group)";
   }
 
-  Future<void> addNewFriend() async {
-    SplitwisePerson? friend = await askForNewFriend(context);
-    if (friend == null || !mounted) return;
-    setState(() {
-      friends.add(friend);
-      chosen.add(friend);
-      search = "";
-    });
+  /// Somebody who isn't a friend yet. Only saved together with the split.
+  void addNewFriend(PhoneContact contact) => setState(() {
+        // No friend has an id as low as this
+        int id = -1000000000 - added++;
+        newFriends[id] = contact;
+        SplitwisePerson friend = SplitwisePerson(
+            id: id, name: contact.name, phones: contact.numbers);
+        friends.add(friend);
+        chosen.add(friend);
+        search = "";
+        searchField.clear();
+      });
+
+  Future<void> saveNewFriends() async {
+    for (SplitwisePerson person in [...chosen]) {
+      PhoneContact? contact = newFriends[person.id];
+      if (contact == null) continue;
+      SplitwisePerson friend =
+          await addFriend(contact.name, phones: contact.numbers);
+      newFriends.remove(person.id);
+      chosen[chosen.indexOf(person)] = friend;
+      friends[friends.indexOf(person)] = friend;
+      for (Map<int, TextEditingController> fields in [amounts, parts, percents])
+        if (fields.remove(person.id) case TextEditingController field)
+          fields[friend.id] = field;
+    }
   }
 
   /// With [inSplitwise] the user then adds it in the Splitwise app
   Future<void> save({required bool post, bool inSplitwise = false}) async {
     if (saving || problem != null) return;
     setState(() => saving = true);
-    Map<int, double> shares = this.shares;
     try {
+      await saveNewFriends();
+      Map<int, double> shares = this.shares;
       Split saved = await saveSplit(
         transactionPk: widget.transaction.transactionPk,
         groupId: groupId,
@@ -303,13 +357,17 @@ class _SplitPageState extends State<SplitPage> {
     bool isMe = person.id == me.id;
     Widget? field;
     if (mode != SplitMode.equal) {
-      Map<int, TextEditingController> fields =
-          mode == SplitMode.amounts ? amounts : parts;
+      Map<int, TextEditingController> fields = switch (mode) {
+        SplitMode.amounts => amounts,
+        SplitMode.percent => percents,
+        _ => parts,
+      };
       field = SizedBox(
         width: 105,
         child: TextInput(
           key: ValueKey("${mode.name}${person.id}"),
-          labelText: mode == SplitMode.amounts ? "0" : "1",
+          labelText: mode == SplitMode.parts ? "1" : "0",
+          suffix: mode == SplitMode.percent ? "%" : null,
           controller: fields.putIfAbsent(
               person.id,
               () => TextEditingController(
@@ -323,7 +381,9 @@ class _SplitPageState extends State<SplitPage> {
     }
     return SplitRow(
       title: isMe ? "My share" : person.name,
-      subtitle: mode == SplitMode.parts ? money(share, currency) : null,
+      subtitle: mode == SplitMode.parts || mode == SplitMode.percent
+          ? money(share, currency)
+          : null,
       icon: Icons.check_circle_rounded,
       highlighted: true,
       trailing: mode == SplitMode.equal ? money(share, currency) : null,
@@ -415,16 +475,17 @@ class _SplitPageState extends State<SplitPage> {
             onSelected: chooseGroup,
           ),
         ],
-        SplitHeading("Shares"),
+        SplitHeading("How to split"),
         SelectChips<SplitMode>(
           items: SplitMode.values,
           wrapped: true,
           allowMultipleSelected: false,
           extraHorizontalPadding: 13,
           getLabel: (mode) => switch (mode) {
-            SplitMode.equal => "Equal",
-            SplitMode.amounts => "By amount",
-            SplitMode.parts => "By parts",
+            SplitMode.equal => "Equally",
+            SplitMode.percent => "Percentage",
+            SplitMode.amounts => "Amount",
+            SplitMode.parts => "Shares",
           },
           getSelected: (item) => item == mode,
           onSelected: (item) => setState(() => mode = item),
@@ -443,20 +504,20 @@ class _SplitPageState extends State<SplitPage> {
         for (SplitwisePerson person in chosen)
           shareRow(person, shares[person.id] ?? 0),
         SplitHeading(groupId == null ? "Friends" : "Others in the group"),
-        if (people().length > 8)
+        if (canAddFriends || people().length > 8)
           Padding(
             padding: const EdgeInsetsDirectional.only(bottom: 8),
             child: TextInput(
-              labelText: "Search",
+              labelText:
+                  canAddFriends ? "Search friends and contacts" : "Search",
+              controller: searchField,
               icon: Icons.search_rounded,
               onChanged: (value) => setState(() => search = value.trim()),
             ),
           ),
-        if (others.isEmpty)
+        if (others.isEmpty && !canAddFriends)
           SplitText(people().isEmpty
-              ? connected
-                  ? "Add friends in Splitwise first, then open this again."
-                  : "Add the friends who were there."
+              ? "Add friends in Splitwise first, then open this again."
               : search == ""
                   ? "Everyone is chosen."
                   : "Nobody with that name."),
@@ -466,11 +527,13 @@ class _SplitPageState extends State<SplitPage> {
             icon: Icons.radio_button_unchecked_rounded,
             onTap: () => toggle(person),
           ),
-        if (!connected && groupId == null)
-          SplitRow(
-            title: "Add a friend",
-            icon: Icons.person_add_rounded,
-            onTap: addNewFriend,
+        if (canAddFriends)
+          ContactChoices(
+            search: search,
+            friends: friends,
+            onContact: addNewFriend,
+            onName: (name) =>
+                addNewFriend(PhoneContact(name: name, numbers: [])),
           ),
         SizedBox(height: 150),
       ],
