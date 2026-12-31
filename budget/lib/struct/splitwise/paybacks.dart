@@ -93,8 +93,12 @@ Future<PaybackGuess?> guessPayback(
 
   if (payee != null) {
     dynamic known = _friendPayees()[payeeKey(payee)];
-    SplitwisePerson? friend =
-        friends.where((friend) => friend.id == known).firstOrNull;
+    // UPI IDs are often a phone number, such as 9876543210@ybl
+    String? phone = phoneKey(payee.split("@").first);
+    SplitwisePerson? friend = friends
+            .where((friend) => friend.id == known)
+            .firstOrNull ??
+        friends.where((friend) => friend.phones.contains(phone)).firstOrNull;
     if (friend != null) {
       if (isWaiting(friend) || open(friend) + 0.005 >= parsed.amount)
         return PaybackGuess(friend.id, friend.name, isCertain: true);

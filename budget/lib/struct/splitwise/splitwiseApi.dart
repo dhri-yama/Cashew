@@ -23,15 +23,23 @@ class SplitwisePerson {
     required this.id,
     required this.name,
     this.balances = const {},
+    this.phones = const [],
   });
   final int id;
   final String name;
 
+  /// Only for friends from the phone's contacts, see [phoneKey]
+  final List<String> phones;
+
   /// By currency in lower case. Positive if this person owes the user.
   final Map<String, double> balances;
 
-  Map<String, dynamic> toJson() =>
-      {"id": id, "name": name, "balances": balances};
+  Map<String, dynamic> toJson() => {
+        "id": id,
+        "name": name,
+        "balances": balances,
+        if (phones.isNotEmpty) "phones": phones,
+      };
 
   static SplitwisePerson fromJson(Map<String, dynamic> json) => SplitwisePerson(
         id: json["id"],
@@ -40,6 +48,7 @@ class SplitwisePerson {
           for (MapEntry entry in (json["balances"] as Map? ?? {}).entries)
             entry.key: (entry.value as num).toDouble()
         },
+        phones: [...?json["phones"]],
       );
 }
 

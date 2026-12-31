@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
+import android.provider.ContactsContract.CommonDataKinds.Phone
 import android.provider.Settings
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
@@ -22,6 +23,8 @@ class MainActivity: FlutterFragmentActivity() {
     private val locationRequestCode = 7303
     private val backgroundLocationRequestCode = 7304
     private var locationResult: MethodChannel.Result? = null
+    private val contactsRequestCode = 7305
+    private var contactsResult: MethodChannel.Result? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -67,6 +70,7 @@ class MainActivity: FlutterFragmentActivity() {
                     if (intent != null) startActivity(intent)
                     result.success(intent != null)
                 }
+                "contacts" -> contacts(call.arguments as Boolean, result)
                 "isReadingNotifications" ->
                     result.success(PaymentNotificationListener.isEnabled(this))
                 "setReadNotifications" -> {
@@ -119,6 +123,43 @@ class MainActivity: FlutterFragmentActivity() {
         ActivityCompat.requestPermissions(this, smsPermissions, smsRequestCode)
     }
 
+    /** Answers with null if the user doesn't allow it */
+    private fun contacts(ask: Boolean, result: MethodChannel.Result) {
+        val allowed = ContextCompat.checkSelfPermission(
+            this, Manifest.permission.READ_CONTACTS
+        ) == PackageManager.PERMISSION_GRANTED
+        if (allowed) {
+            // There can be thousands
+            Thread {
+                val rows = try {
+                    readContacts()
+                } catch (e: Exception) {
+                    null
+                }
+                runOnUiThread { result.success(rows) }
+            }.start()
+        } else if (ask) {
+            contactsResult?.success(null)
+            contactsResult = result
+            ActivityCompat.requestPermissions(
+                this, arrayOf(Manifest.permission.READ_CONTACTS), contactsRequestCode
+            )
+        } else result.success(null)
+    }
+
+    private fun readContacts(): List<List<String>> {
+        val rows = mutableListOf<List<String>>()
+        contentResolver.query(
+            Phone.CONTENT_URI,
+            arrayOf(Phone.CONTACT_ID, Phone.DISPLAY_NAME, Phone.NUMBER),
+            null, null, null
+        )?.use {
+            while (it.moveToNext())
+                rows.add(listOf(it.getLong(0).toString(), it.getString(1) ?: "", it.getString(2) ?: ""))
+        }
+        return rows
+    }
+
     private fun isBatteryUnrestricted() =
         (getSystemService(Context.POWER_SERVICE) as PowerManager)
             .isIgnoringBatteryOptimizations(packageName)
@@ -168,6 +209,10 @@ class MainActivity: FlutterFragmentActivity() {
         if (requestCode == smsRequestCode) {
             permissionResult?.success(hasSmsPermission())
             permissionResult = null
+        }
+        if (requestCode == contactsRequestCode) {
+            contactsResult?.let { contacts(false, it) }
+            contactsResult = null
         }
         if (requestCode == locationRequestCode) requestBackgroundLocation()
         if (requestCode == backgroundLocationRequestCode) finishLocationRequest()

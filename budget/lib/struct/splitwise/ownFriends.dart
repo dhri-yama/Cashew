@@ -77,9 +77,15 @@ String _checkedFriendName(String name, {int? id}) => _checkedName(name,
 
 // ---- Changing friends ----
 
-Future<SplitwisePerson> addFriend(String name) async {
-  name = _checkedFriendName(name);
+Future<SplitwisePerson> addFriend(String name,
+    {List<String> phones = const []}) async {
   List<SplitwisePerson> friends = ownFriends();
+  // Two contacts with the same name
+  if (phones.isNotEmpty &&
+      splitFriends().any(
+          (friend) => friend.name.toLowerCase() == name.trim().toLowerCase()))
+    name = "${name.trim()} (${phones.first.substring(6)})";
+  name = _checkedFriendName(name);
   // Splits can still have the ids of friends that aren't in the list
   int lowest = _ownMe.id;
   for (int id in [
@@ -87,7 +93,8 @@ Future<SplitwisePerson> addFriend(String name) async {
     for (Split split in await getAllSplits())
       for (SplitShare share in split.shares) share.id
   ]) if (id < lowest) lowest = id;
-  SplitwisePerson friend = SplitwisePerson(id: lowest - 1, name: name);
+  SplitwisePerson friend =
+      SplitwisePerson(id: lowest - 1, name: name, phones: phones);
   await _saveOwnFriends([...friends, friend]);
   splitwiseChanged.value++;
   return friend;
@@ -99,7 +106,11 @@ Future<void> renameFriend(int id, String name) async {
   await _saveOwnFriends([
     for (SplitwisePerson friend in ownFriends())
       friend.id == id
-          ? SplitwisePerson(id: id, name: name, balances: friend.balances)
+          ? SplitwisePerson(
+              id: id,
+              name: name,
+              balances: friend.balances,
+              phones: friend.phones)
           : friend
   ]);
   splitwiseChanged.value++;

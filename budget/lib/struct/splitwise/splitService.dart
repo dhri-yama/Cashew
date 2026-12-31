@@ -11,6 +11,7 @@ import 'package:budget/struct/bankMessages/categoryPredictor.dart'
 import 'package:budget/struct/databaseGlobal.dart';
 import 'package:budget/struct/languageMap.dart';
 import 'package:budget/struct/settings.dart';
+import 'package:budget/struct/splitwise/phoneContacts.dart';
 import 'package:budget/struct/splitwise/splitMath.dart';
 import 'package:budget/struct/splitwise/splitwiseApi.dart';
 import 'package:drift/drift.dart' hide Column;
