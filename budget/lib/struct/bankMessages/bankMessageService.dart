@@ -14,6 +14,7 @@ import 'package:budget/struct/bankMessages/bankMessageParser.dart';
 import 'package:budget/struct/bankMessages/categoryPredictor.dart';
 import 'package:budget/struct/bankMessages/knownShops.dart';
 import 'package:budget/struct/bankMessages/orderMessageParser.dart';
+import 'package:budget/struct/bankMessages/rideParser.dart';
 import 'package:budget/struct/bankMessages/shopModel.dart';
 import 'package:budget/struct/databaseGlobal.dart';
 import 'package:budget/struct/languageMap.dart';
@@ -32,6 +33,7 @@ import 'package:timezone/timezone.dart' as tz;
 part 'appPayments.dart';
 part 'orderQuestions.dart';
 part 'ownMoney.dart';
+part 'rides.dart';
 
 // Adds transactions from the bank's SMS alerts and labels them.
 //
@@ -309,11 +311,19 @@ Future<List<(BankMessage, ParsedBankMessage?)>> previewBankMessages(
     for (BankMessage message in [
       ...await _readInbox(since),
       ..._recentAppNotifications(),
+      // Shows whether rides are recognised
+      for (dynamic notice in await _rideNotifications())
+        BankMessage(
+          sender: "app:" + notice["app"],
+          body: notice["body"],
+          date: DateTime.fromMillisecondsSinceEpoch(notice["first"]),
+        ),
     ]..sort((a, b) => b.date.compareTo(a.date)))
-      if (parseBankMessage(message) case ParsedBankMessage parsed)
-        (message, parsed)
+      if (rideAppOf(message) == null && parseBankMessage(message) != null)
+        (message, parseBankMessage(message))
       else if (isFromApp(message) ||
-          isKnownBank(message.sender) && mentionsAmount(message.body))
+          isKnownBank(message.sender) && mentionsAmount(message.body) ||
+          parseRideMessage(message) != null)
         (message, null)
   ];
 }
@@ -394,8 +404,10 @@ Future<List<AddedBankTransaction>> addFromBankMessages(
           await _addFromBankMessage(message, evenIfAdded: evenIfAdded);
       if (result == null) {
         // An older period being added shouldn't ask anything
-        if (notify && parseBankMessage(message) == null)
+        if (notify && parseBankMessage(message) == null) {
+          await _rememberRide(message);
           await _considerOrder(message);
+        }
         continue;
       }
       added.add(result);
@@ -468,8 +480,27 @@ Future<AddedBankTransaction?> _addFromBankMessage(BankMessage message,
       ? null
       : await _findPlace(message.date);
 
-  CategoryPrediction? prediction =
-      await _predict(parsed, payee, shop, place, categories, categoriesByPk);
+  Ride? ride = parsed.isIncome || parsed.isCashWithdrawal || shop != null
+      ? null
+      : await _findRideFor(
+          amount: parsed.amount, date: parsed.date, account: parsed.account);
+  if (ride?.isCertain == false) ride = null;
+  bool isAfterTrip = !parsed.isIncome &&
+      !parsed.isCashWithdrawal &&
+      shop == null &&
+      payee != null &&
+      ride == null &&
+      await _isAfterTrip(
+          amount: parsed.amount,
+          date: parsed.date,
+          account: parsed.account,
+          place: place);
+
+  CategoryPrediction? prediction = await _predict(
+      parsed, payee, shop, place, categories, categoriesByPk,
+      ride: ride, isAfterTrip: isAfterTrip);
+  if (prediction?.reason == PredictionReason.ride)
+    note += _rideLine + (ride?.service ?? "after moving");
   TransactionCategory category = categoriesByPk[prediction?.label.categoryPk] ??
       await _fallbackCategory(categories, isIncome: parsed.isIncome);
 
@@ -659,8 +690,10 @@ Future<CategoryPrediction?> _predict(
   KnownShop? shop,
   Place? place,
   List<TransactionCategory> categories,
-  Map<String, TransactionCategory> categoriesByPk,
-) async {
+  Map<String, TransactionCategory> categoriesByPk, {
+  Ride? ride,
+  bool isAfterTrip = false,
+}) async {
   List<LabelledPayment> history = await _loadHistory(categoriesByPk);
   CategoryLabel labelFor(TransactionCategory category) =>
       category.mainCategoryPk == null
@@ -742,6 +775,15 @@ Future<CategoryPrediction?> _predict(
     );
   }
 
+  Future<CategoryPrediction> forRide() async => CategoryPrediction(
+        label: labelFor(await categoryFor(ShopType.transit)),
+        reason: PredictionReason.ride,
+        confidence: 0.8,
+        title: "${ride?.service ?? "Cab"} ride",
+      );
+  // Otherwise it can also be a shop on the way, if its name says so
+  if (ride?.fare != null) return await forRide();
+
   if (payee != null && shop == null && !parsed.isIncome) {
     if (await _guessFromName(payee) case (ShopType type, double confidence))
       return CategoryPrediction(
@@ -751,6 +793,8 @@ Future<CategoryPrediction?> _predict(
       );
   }
 
+  if (ride != null) return await forRide();
+
   return predictFromPlace(
         amount: parsed.amount,
         isIncome: parsed.isIncome,
@@ -758,6 +802,7 @@ Future<CategoryPrediction?> _predict(
         history: history,
         place: place,
       ) ??
+      (isAfterTrip ? await forRide() : null) ??
       predictFromHabit(
         amount: parsed.amount,
         isIncome: parsed.isIncome,
@@ -871,6 +916,8 @@ Future<List<LabelledPayment>> _loadHistory(
     for (Transaction transaction in past)
       if (categoriesByPk[transaction.categoryFk] != null &&
           !isOwnMove(transaction) &&
+          // The next ride has another driver
+          !_isForRide(transaction) &&
           categoriesByPk[transaction.categoryFk]!.name !=
               needsLabelCategoryName)
         LabelledPayment(
@@ -1095,6 +1142,8 @@ Future<void> _rememberPlace(Transaction transaction, Place place) async {
 }
 
 Future<void> forgetPlaces() async {
+  if (getPlatform(ignoreEmulation: true) == PlatformOS.isAndroid)
+    await _channel.invokeMethod("forgetLocations");
   File file = await _placesFile();
   if (await file.exists()) await file.delete();
 }
@@ -1132,6 +1181,19 @@ String _formatRupees(double value) =>
 
 /// Null if there is nothing to say about a message that no payment was read from
 String? describeSkippedMessage(BankMessage message) {
+  RideNotice? ride = isFromApp(message)
+      ? parseRideNotification(
+          app: message.sender.substring("app:".length),
+          body: message.body,
+          isOngoing: false,
+          isGone: false,
+          first: message.date,
+          last: message.date,
+        )
+      : parseRideMessage(message);
+  if (ride != null)
+    return "${ride.service} ride"
+        "${ride.fare == null ? "" : ", ${_formatRupees(ride.fare!)}"}";
   PaymentAttempt? attempt = parsePaymentAttempt(message);
   if (attempt == null) return null;
   String? shop = attempt.payee == null
@@ -1187,6 +1249,8 @@ String describePayment(ParsedBankMessage parsed) {
     PredictionReason.savedTitle => "Matches a title you use.",
     PredictionReason.knownShop => "Recognised the shop.",
     PredictionReason.shopName => "A guess from the shop's name.",
+    PredictionReason.ride =>
+      "A guess: you came from somewhere else just before, and this is someone new.",
     PredictionReason.place => "A guess: you've paid for this here before.",
     PredictionReason.habit =>
       "A guess: you paid about this much for this around this time before.",
@@ -1379,6 +1443,11 @@ Future<List<TransactionCategory>> suggestCategories(Transaction transaction,
   Map<String, int> position = {
     for (var (index, category) in options.indexed) category.categoryPk: index
   };
+  if (await _mayBeForRide(transaction)) {
+    int? transit = findCategoryForShop(
+        ShopType.transit, options.map((category) => category.name).toList());
+    if (transit != null) scores[options[transit].categoryPk] = double.infinity;
+  }
   options.sort((a, b) {
     int byScore =
         (scores[b.categoryPk] ?? 0).compareTo(scores[a.categoryPk] ?? 0);

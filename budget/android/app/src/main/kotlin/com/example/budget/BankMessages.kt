@@ -126,6 +126,7 @@ class BankMessageReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != Telephony.Sms.Intents.SMS_RECEIVED_ACTION) return
         if (!BankMessages.isEnabled(context)) return
+        Movement.start(context)
 
         // Long messages arrive in parts. The inbox stores the time of arrival,
         // so use that here too instead of the network's timestamp.
@@ -201,6 +202,8 @@ class BankMessageJob : JobService() {
                     "shouldSyncSplitwise" ->
                         result.success(running.any { it.jobId == SYNC_JOB_ID })
                     "findPlace" -> BankMessages.findPlace(this, result)
+                    "rideNotifications" -> result.success(RideNotifications.recent(this))
+                    "recentLocations" -> result.success(Movement.recent(this))
                     "backgroundDone" -> {
                         result.success(null)
                         val failed = call.arguments == false

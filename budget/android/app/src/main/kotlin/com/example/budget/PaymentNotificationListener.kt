@@ -13,7 +13,7 @@ import androidx.core.app.NotificationManagerCompat
 /**
  * Hands payment notifications to the same code as bank messages, for wallets that
  * don't send any. Android shows it every notification, but anything that isn't
- * from a payment app is ignored.
+ * from a payment app is ignored, except that rides are noted.
  */
 class PaymentNotificationListener : NotificationListenerService() {
     /** Apps often post the same notification again */
@@ -21,10 +21,13 @@ class PaymentNotificationListener : NotificationListenerService() {
 
     override fun onNotificationPosted(posted: StatusBarNotification?) {
         val app = posted?.packageName ?: return
-        if (app !in paymentApps || !isEnabled(this) || !BankMessages.isEnabled(this)) return
+        val isRide = app in RideNotifications.apps
+        if (app !in paymentApps && !isRide) return
+        if (!isEnabled(this) || !BankMessages.isEnabled(this)) return
         val notification = posted.notification ?: return
-        val unwanted = Notification.FLAG_GROUP_SUMMARY or Notification.FLAG_ONGOING_EVENT
-        if (notification.flags and unwanted != 0) return
+        if (notification.flags and Notification.FLAG_GROUP_SUMMARY != 0) return
+        val isOngoing = notification.flags and Notification.FLAG_ONGOING_EVENT != 0
+        if (isOngoing && !isRide) return
 
         val extras = notification.extras ?: return
         val text = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)
@@ -34,6 +37,7 @@ class PaymentNotificationListener : NotificationListenerService() {
             .filter { it.isNotEmpty() }
             .distinct()
             .joinToString("\n")
+        if (isRide) return RideNotifications.posted(this, app, body, isOngoing)
         if (body.none { it.isDigit() }) return
 
         val identity = posted.key + body
@@ -41,6 +45,13 @@ class PaymentNotificationListener : NotificationListenerService() {
         handled.addLast(identity)
         if (handled.size > 50) handled.removeFirst()
         BankMessages.deliver(this, SENDER_PREFIX + app, body, System.currentTimeMillis())
+    }
+
+    override fun onNotificationRemoved(removed: StatusBarNotification?) {
+        val app = removed?.packageName ?: return
+        val flags = removed.notification?.flags ?: return
+        if (app in RideNotifications.apps && flags and Notification.FLAG_ONGOING_EVENT != 0)
+            RideNotifications.removed(this, app)
     }
 
     companion object {
@@ -59,8 +70,10 @@ class PaymentNotificationListener : NotificationListenerService() {
         fun isEnabled(context: Context) =
             preferences(context).getBoolean("readNotifications", false)
 
-        fun setEnabled(context: Context, enabled: Boolean) =
+        fun setEnabled(context: Context, enabled: Boolean) {
             preferences(context).edit().putBoolean("readNotifications", enabled).apply()
+            if (!enabled) RideNotifications.forget(context)
+        }
 
         fun hasAccess(context: Context) =
             context.packageName in NotificationManagerCompat.getEnabledListenerPackages(context)

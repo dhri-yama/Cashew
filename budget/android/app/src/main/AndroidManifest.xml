@@ -117,6 +117,7 @@
                 <action android:name="android.provider.Telephony.SMS_RECEIVED" />
             </intent-filter>
         </receiver>
+        <receiver android:name=".MovementReceiver" android:exported="false" />
         <service android:name=".PlaceService"
             android:exported="false"
             android:foregroundServiceType="location" />

@@ -190,7 +190,7 @@ class _BankMessagesPageState extends State<BankMessagesPage>
           SettingsContainerSwitch(
             title: "Use location",
             description:
-                "Remembers where you paid, to guess the category at a spot you've paid at before. Kept on this phone only.",
+                "Remembers where you paid, to guess the category at a spot you've paid at before. Where you were in the last hours tells when you may be paying a driver. Kept on this phone only.",
             initialValue: useLocation,
             onSwitched: setUseLocation,
             icon: outlined
@@ -236,7 +236,7 @@ class _BankMessagesPageState extends State<BankMessagesPage>
           SettingsContainer(
             title: "Allow notification access",
             description:
-                "Tap and turn it on for Kishmish. Android then shows it all notifications, but it only reads those of payment apps. If it can't be turned on, open Kishmish's app info and choose \"Allow restricted settings\" from the menu in the top corner.",
+                "Tap and turn it on for Kishmish. Android then shows it all notifications, but it only reads those of payment and cab apps. If it can't be turned on, open Kishmish's app info and choose \"Allow restricted settings\" from the menu in the top corner.",
             icon: outlined ? Icons.lock_outlined : Icons.lock_rounded,
             onTap: openNotificationAccess,
           ),

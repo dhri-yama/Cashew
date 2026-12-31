@@ -41,8 +41,10 @@ object PlaceFinder {
 
     fun isEnabled(context: Context) = preferences(context).getBoolean("useLocation", false)
 
-    fun setEnabled(context: Context, enabled: Boolean) =
+    fun setEnabled(context: Context, enabled: Boolean) {
         preferences(context).edit().putBoolean("useLocation", enabled).apply()
+        if (enabled) Movement.start(context) else Movement.stop(context)
+    }
 
     private fun has(context: Context, permission: String) =
         ContextCompat.checkSelfPermission(context, permission) ==
