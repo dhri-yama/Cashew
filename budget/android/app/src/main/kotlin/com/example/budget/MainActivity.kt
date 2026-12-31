@@ -84,8 +84,18 @@ class MainActivity: FlutterFragmentActivity() {
                     result.success(null)
                 }
                 "findPlace" -> BankMessages.findPlace(this, result)
+                "rideNotifications" -> result.success(RideNotifications.recent(this))
+                "recentLocations" -> result.success(Movement.recent(this))
+                "forgetLocations" -> {
+                    Movement.forget(this)
+                    result.success(null)
+                }
                 "requestLocation" -> requestLocation(result)
-                "locationAccess" -> result.success(locationAccess())
+                "locationAccess" -> {
+                    // It may just have been allowed
+                    Movement.start(this)
+                    result.success(locationAccess())
+                }
                 "setUseLocation" -> {
                     PlaceFinder.setEnabled(this, call.arguments as Boolean)
                     result.success(null)
@@ -102,6 +112,7 @@ class MainActivity: FlutterFragmentActivity() {
             }
         }
         BankMessages.appChannel = channel
+        Movement.start(this)
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {

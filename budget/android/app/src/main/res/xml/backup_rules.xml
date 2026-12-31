@@ -4,4 +4,6 @@
 <full-backup-content>
     <exclude domain="file" path="bank_message_places.json" />
     <exclude domain="sharedpref" path="FlutterSecureStorage.xml" />
+    <exclude domain="sharedpref" path="ride_notifications.xml" />
+    <exclude domain="sharedpref" path="recent_locations.xml" />
 </full-backup-content>

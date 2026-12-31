@@ -77,6 +77,7 @@ enum PredictionReason {
   savedTitle,
   knownShop,
   shopName,
+  ride,
   place,
   habit
 }
