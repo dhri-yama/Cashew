@@ -29,6 +29,7 @@ import 'package:budget/pages/editAssociatedTitlesPage.dart';
 import 'package:budget/pages/editBudgetPage.dart';
 import 'package:budget/pages/editCategoriesPage.dart';
 import 'package:budget/pages/editWalletsPage.dart';
+import 'package:budget/pages/monthlySummaryPage.dart';
 import 'package:budget/pages/notificationsPage.dart';
 import 'package:budget/pages/subscriptionsPage.dart';
 import 'package:budget/widgets/accountAndBackup.dart';
@@ -227,6 +228,16 @@ class MorePages extends StatelessWidget {
                   icon: appStateSettings["outlinedIcons"]
                       ? Icons.group_outlined
                       : Icons.group_rounded,
+                  isOutlined: true,
+                ),
+              ),
+              Expanded(
+                child: SettingsContainerOpenPage(
+                  openPage: MonthlySummaryPage(),
+                  title: "Monthly Summary",
+                  icon: appStateSettings["outlinedIcons"]
+                      ? Icons.insights_outlined
+                      : Icons.insights_rounded,
                   isOutlined: true,
                 ),
               ),

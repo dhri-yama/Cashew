@@ -1,10 +1,12 @@
 import 'package:budget/database/tables.dart';
 import 'package:budget/functions.dart';
 import 'package:budget/pages/addTransactionPage.dart';
+import 'package:budget/pages/monthlySummaryPage.dart';
 import 'package:budget/pages/splitPage.dart';
 import 'package:budget/pages/upcomingOverdueTransactionsPage.dart';
 import 'package:budget/struct/bankMessages/bankMessageService.dart';
 import 'package:budget/struct/databaseGlobal.dart';
+import 'package:budget/struct/monthlySummary.dart';
 import 'package:budget/struct/notificationsGlobal.dart';
 import 'package:budget/struct/settings.dart';
 import 'package:budget/struct/upcomingTransactionsFunctions.dart';
@@ -106,6 +108,10 @@ Future<bool> runNotificationPayLoads(context) async {
         routesToPopAfterDelete: RoutesToPopAfterDelete.One,
       ),
     );
+    return true;
+  }
+  if (monthOfPayload(notificationPayload) case DateTime month) {
+    pushRoute(context, MonthlySummaryPage(month: month));
     return true;
   }
   if (await openSplitPayload(context, notificationPayload!)) return true;

@@ -8,6 +8,7 @@ import 'package:budget/pages/editCategoriesPage.dart';
 import 'package:budget/struct/bankMessages/bankMessageService.dart';
 import 'package:budget/struct/splitwise/splitService.dart';
 import 'package:budget/struct/databaseGlobal.dart';
+import 'package:budget/struct/monthlySummary.dart';
 import 'package:budget/struct/settings.dart';
 import 'package:budget/widgets/accountAndBackup.dart';
 import 'package:budget/widgets/button.dart';
@@ -84,7 +85,11 @@ class _InitializeNotificationServiceState
       try {
         await initBankMessages();
       } finally {
-        await initSplits();
+        try {
+          await initSplits();
+        } finally {
+          await initMonthlySummary();
+        }
       }
     });
   }

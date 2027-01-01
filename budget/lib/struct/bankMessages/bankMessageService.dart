@@ -17,6 +17,7 @@ import 'package:budget/struct/bankMessages/orderMessageParser.dart';
 import 'package:budget/struct/bankMessages/shopModel.dart';
 import 'package:budget/struct/databaseGlobal.dart';
 import 'package:budget/struct/languageMap.dart';
+import 'package:budget/struct/monthlySummary.dart';
 import 'package:budget/struct/notificationsGlobal.dart';
 import 'package:budget/struct/settings.dart';
 import 'package:budget/struct/splitwise/splitService.dart';
@@ -366,6 +367,7 @@ Future<void> _withoutApp(Future<void> Function() action) async {
   database = await constructDb("db");
   try {
     await action();
+    await updateMonthlySummaryNotification();
   } finally {
     await database.close();
   }

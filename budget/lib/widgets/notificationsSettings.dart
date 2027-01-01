@@ -7,6 +7,7 @@ import 'package:budget/functions.dart';
 import 'package:budget/pages/addTransactionPage.dart';
 import 'package:budget/struct/databaseGlobal.dart';
 import 'package:budget/struct/initializeNotifications.dart';
+import 'package:budget/struct/monthlySummary.dart';
 import 'package:budget/struct/notificationsGlobal.dart';
 import 'package:budget/struct/settings.dart';
 import 'package:budget/widgets/animatedExpanded.dart';
@@ -171,6 +172,29 @@ class _DailyNotificationsSettingsState
           color: getColor(context, "dividerColor"),
         ),
       ],
+    );
+  }
+}
+
+class MonthlySummaryNotificationSettings extends StatelessWidget {
+  const MonthlySummaryNotificationSettings({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return SettingsContainerSwitch(
+      title: "Monthly summary",
+      description: "On the 1st: what you spent, what rose and who owes you",
+      onSwitched: (value) async {
+        await updateSettings(monthlySummarySetting, value,
+            updateGlobalState: false);
+        if (value == true) await initializeNotificationsPlatform();
+        await updateMonthlySummaryNotification();
+        return true;
+      },
+      initialValue: appStateSettings[monthlySummarySetting] != false,
+      icon: appStateSettings["outlinedIcons"]
+          ? Icons.insights_outlined
+          : Icons.insights_rounded,
     );
   }
 }

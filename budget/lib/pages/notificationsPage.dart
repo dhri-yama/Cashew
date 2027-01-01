@@ -65,6 +65,7 @@ class _NotificationsPageState extends State<NotificationsPage> {
             child: Column(
               children: [
                 DailyNotificationsSettings(),
+                MonthlySummaryNotificationSettings(),
                 UpcomingTransactionsNotificationsSettings()
               ],
             ),
