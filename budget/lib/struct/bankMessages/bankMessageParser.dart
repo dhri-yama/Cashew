@@ -213,6 +213,70 @@ double? parseFailedPayment(BankMessage message) => !isFromApp(message) &&
     ? _parseAmount(message.body)
     : null;
 
+/// An automatic payment that the bank announces, usually a day before
+class UpcomingDebit {
+  const UpcomingDebit(
+      {required this.amount, required this.payee, required this.date});
+  final double amount;
+  final String payee;
+  final DateTime date;
+}
+
+final RegExp _willBeCharged = RegExp(
+  r"\b(?:will|shall|to) be (?:auto[- ]?)?(?:debited|deducted|charged|paid)\b",
+  caseSensitive: false,
+);
+
+/// Null if the message doesn't say who will be paid
+UpcomingDebit? parseUpcomingDebit(BankMessage message) {
+  if (isFromApp(message) || !isKnownBank(message.sender)) return null;
+  String body = message.body.replaceAll("\r", "").trim();
+  if (!_willBeCharged.hasMatch(body) || _oneTimePassword.hasMatch(body))
+    return null;
+  double? amount = _parseAmount(body);
+  if (amount == null || amount <= 0) return null;
+  const String name =
+      r"(?!(?:your|the|a/?c|acct|account|rs|inr|auto|upi|e-?mandate|mandate|payment|any|more|details|sufficient)\b|₹|\d)([A-Za-z0-9][^\n;,(]{1,60}?)"
+      r"(?=\s*(?:\n|$|;|,|\(|\.\s|\.$|\.\.|\b(?:on|for|via|from|through|towards|as|is|upi|umn|rrn|ref|e-?mandate|mandate|auto-?pay|autopay|subscription|standing|recurring|to|by|using)\b))";
+  String? payee = _firstGroup(body, [
+    r"\btowards\s+" + name,
+    r"\bfor\s+" + name,
+    r"\b(?:to|at)\s+(?!be\b|maintain\b|manage\b|cancel\b|stop\b|know\b)" + name,
+  ])?.replaceAll(RegExp(r"\s+"), " ");
+  if (payee == null || payee.length < 2) return null;
+  return UpcomingDebit(
+      amount: amount,
+      payee: payee,
+      date: _upcomingDateIn(body, message.date) ??
+          message.date.add(Duration(days: 1)));
+}
+
+const List<String> _months = [
+  "jan", "feb", "mar", "apr", "may", "jun", //
+  "jul", "aug", "sep", "oct", "nov", "dec"
+];
+
+/// The first date in the text from the day it was sent up to a month later
+DateTime? _upcomingDateIn(String body, DateTime sent) {
+  DateTime today = DateTime(sent.year, sent.month, sent.day);
+  for (RegExpMatch match in RegExp(
+    r"\b(\d{1,2})(?:st|nd|rd|th)?[-/ .]?(\d{1,2}|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*(?:[-/ .,]{0,2}(\d{4}|\d{2}))?\b",
+    caseSensitive: false,
+  ).allMatches(body)) {
+    int month = int.tryParse(match.group(2)!) ??
+        _months.indexOf(match.group(2)!.toLowerCase()) + 1;
+    int year = int.tryParse(match.group(3) ?? "") ?? sent.year;
+    if (year < 100) year += 2000;
+    DateTime date = DateTime(year, month, int.parse(match.group(1)!), 12);
+    if (match.group(3) == null && date.isBefore(today))
+      date = DateTime(year + 1, month, date.day, 12);
+    if (date.month == month &&
+        !date.isBefore(today) &&
+        date.difference(today) < Duration(days: 35)) return date;
+  }
+  return null;
+}
+
 // Messages that mention an amount although no money moved (yet)
 final RegExp _notCompleted = RegExp(
   r"\bwill be (?:auto[- ]?)?(?:debited|deducted|credited|charged)\b|"

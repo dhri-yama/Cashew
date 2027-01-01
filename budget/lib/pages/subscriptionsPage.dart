@@ -2,7 +2,10 @@ import 'package:budget/colors.dart';
 import 'package:budget/database/tables.dart';
 import 'package:budget/pages/addBudgetPage.dart';
 import 'package:budget/pages/addTransactionPage.dart';
+import 'package:budget/pages/findSubscriptionsPage.dart';
 import 'package:budget/pages/upcomingOverdueTransactionsPage.dart';
+import 'package:budget/struct/bankMessages/bankMessageService.dart'
+    show bankMessagesEnabled;
 import 'package:budget/struct/databaseGlobal.dart';
 import 'package:budget/struct/initializeNotifications.dart';
 import 'package:budget/struct/upcomingTransactionsFunctions.dart';
@@ -83,6 +86,15 @@ class SubscriptionsPageState extends State<SubscriptionsPage> {
             showButtons: enableDoubleColumn(context),
             keepOutFirst: true,
             items: [
+              if (bankMessagesEnabled)
+                DropdownItemMenu(
+                  id: "find-subscriptions",
+                  label: "Find in bank messages",
+                  icon: appStateSettings["outlinedIcons"]
+                      ? Icons.manage_search_outlined
+                      : Icons.manage_search_rounded,
+                  action: () => pushRoute(context, FindSubscriptionsPage()),
+                ),
               DropdownItemMenu(
                 id: "settings",
                 label: "settings".tr(),
