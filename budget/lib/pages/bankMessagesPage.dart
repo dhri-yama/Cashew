@@ -3,6 +3,7 @@ import 'package:budget/struct/bankMessages/bankMessageService.dart';
 import 'package:budget/struct/bankMessages/bankMessageParser.dart';
 import 'package:budget/struct/settings.dart';
 import 'package:budget/pages/correctPaymentsPage.dart';
+import 'package:budget/pages/findSubscriptionsPage.dart';
 import 'package:budget/functions.dart';
 import 'package:budget/colors.dart';
 import 'package:budget/widgets/tappable.dart';
@@ -131,6 +132,13 @@ class _BankMessagesPageState extends State<BankMessagesPage>
     if (granted) pushRoute(context, CorrectPaymentsPage());
   }
 
+  Future<void> openSubscriptions() async {
+    bool granted = await requestBankMessagesPermission();
+    if (!mounted) return;
+    setState(() => permissionDenied = !granted);
+    if (granted) pushRoute(context, FindSubscriptionsPage());
+  }
+
   Future<void> addFromDateRange() async {
     bool granted = await requestBankMessagesPermission();
     if (!mounted) return;
@@ -252,6 +260,13 @@ class _BankMessagesPageState extends State<BankMessagesPage>
               "Choose the days, then which payments in those messages to add",
           icon: outlined ? Icons.date_range_outlined : Icons.date_range_rounded,
           onTap: addFromDateRange,
+        ),
+        SettingsContainer(
+          title: "Find subscriptions",
+          description:
+              "Look for payments that repeat, and choose which to add as subscriptions",
+          icon: outlined ? Icons.event_repeat_outlined : Icons.event_repeat_rounded,
+          onTap: openSubscriptions,
         ),
         SettingsContainer(
           title: "Correct earlier payments",

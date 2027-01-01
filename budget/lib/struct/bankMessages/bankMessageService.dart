@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
+import 'dart:math' show max, min;
 import 'dart:ui';
 
 import 'package:budget/database/tables.dart';
@@ -15,6 +16,7 @@ import 'package:budget/struct/bankMessages/categoryPredictor.dart';
 import 'package:budget/struct/bankMessages/knownShops.dart';
 import 'package:budget/struct/bankMessages/orderMessageParser.dart';
 import 'package:budget/struct/bankMessages/shopModel.dart';
+import 'package:budget/struct/bankMessages/subscriptionFinder.dart';
 import 'package:budget/struct/databaseGlobal.dart';
 import 'package:budget/struct/languageMap.dart';
 import 'package:budget/struct/notificationsGlobal.dart';
@@ -29,6 +31,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:timezone/timezone.dart' as tz;
 
+part 'subscriptions.dart';
 part 'appPayments.dart';
 part 'orderQuestions.dart';
 part 'ownMoney.dart';
@@ -254,6 +257,9 @@ Future<List<FoundPayment>> findPaymentsBetween(
   List<Transaction> addedWithoutReference = [];
   List<Transaction> entered = [];
   for (Transaction transaction in existing) {
+    // The next payment of a subscription wasn't paid yet
+    if (!transaction.paid &&
+        transaction.type == TransactionSpecialType.subscription) continue;
     if (!transaction.note.startsWith(_notePrefix))
       entered.add(transaction);
     else if (RegExp(r"\nRef (\S+)").firstMatch(transaction.note)
@@ -390,8 +396,11 @@ Future<List<AddedBankTransaction>> addFromBankMessages(
     for (BankMessage message in [...messages]
       ..sort((a, b) => a.date.compareTo(b.date))) {
       if (isFromApp(message)) await _rememberAppNotification(message);
+      _SubscriptionNews news = _SubscriptionNews();
       AddedBankTransaction? result =
-          await _addFromBankMessage(message, evenIfAdded: evenIfAdded);
+          await _addFromBankMessage(message, news, evenIfAdded: evenIfAdded);
+      if (notify && result == null) await _considerUpcomingDebit(message, news);
+      if (notify) await _notifyPriceRise(news);
       if (result == null) {
         // An older period being added shouldn't ask anything
         if (notify && parseBankMessage(message) == null)
@@ -399,7 +408,10 @@ Future<List<AddedBankTransaction>> addFromBankMessages(
         continue;
       }
       added.add(result);
-      if (notify) await _notify(result);
+      if (notify) {
+        await _notify(result);
+        if (!news.isSettled) await _lookForSubscription(result);
+      }
     }
     return added;
   });
@@ -418,7 +430,8 @@ Future<T> inMessageQueue<T>(Future<T> Function() action) {
   return completer.future;
 }
 
-Future<AddedBankTransaction?> _addFromBankMessage(BankMessage message,
+Future<AddedBankTransaction?> _addFromBankMessage(
+    BankMessage message, _SubscriptionNews news,
     {required bool evenIfAdded}) async {
   ParsedBankMessage? parsed = parseBankMessage(message);
   if (parsed == null) return null;
@@ -441,6 +454,7 @@ Future<AddedBankTransaction?> _addFromBankMessage(BankMessage message,
       (parsed.reference == null ? "" : "\nRef " + parsed.reference!) +
       (parsed.account == null ? "" : _accountLine + parsed.account!.name);
   if (isFromApp(message)) note += _appNote;
+  if (!parsed.isIncome && saysAutopay(message.body)) note += _autopayNote;
   // Shops send money to a card too, to give it back
   OwnMove? move = parsed.isIncome && shop?.name != null ? null : parsed.ownMove;
   Transaction? otherSide;
@@ -458,7 +472,8 @@ Future<AddedBankTransaction?> _addFromBankMessage(BankMessage message,
     return await _addOwnMove(message, parsed, payee, note, move, otherSide);
 
   if (await _mergeWithOtherSource(message, parsed, payee, note) ||
-      await _findAddedFromOrder(parsed, payee, note) != null) {
+      await _findAddedFromOrder(parsed, payee, note) != null ||
+      await _mergeWithPaidSubscription(parsed, payee, note, news)) {
     await _markSeen(message, parsed);
     return null;
   }
@@ -501,6 +516,7 @@ Future<AddedBankTransaction?> _addFromBankMessage(BankMessage message,
   await _rememberAutomaticLabel(transaction);
   if (place != null) await _rememberPlace(transaction, place);
   await _settleOrderWith(transaction);
+  await _settleSubscriptionWith(transaction, news);
 
   Split? split = await linkExpectedPayment(transaction);
   PaybackGuess? payback = split != null || shop?.name != null
@@ -1442,6 +1458,9 @@ Future<void> handleNotificationAction(
   if (transactionPk.startsWith(splitPrefix))
     return await handleSplitAction(
         transactionPk.substring(splitPrefix.length), action);
+  if (action.startsWith(_subscriptionAction))
+    return await _handleSubscriptionAction(
+        transactionPk, action.substring(_subscriptionAction.length));
   if (action.startsWith(_paybackAction))
     return await confirmPayback(
         transactionPk, int.parse(action.substring(_paybackAction.length)));

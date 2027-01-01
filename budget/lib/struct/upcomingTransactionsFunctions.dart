@@ -1,6 +1,8 @@
 import 'package:budget/database/tables.dart';
 import 'package:budget/functions.dart';
 import 'package:budget/pages/addTransactionPage.dart';
+import 'package:budget/struct/bankMessages/bankMessageService.dart'
+    show bankMessagesEnabled, waitsForBankMessage;
 import 'package:budget/struct/databaseGlobal.dart';
 import 'package:budget/struct/settings.dart';
 import 'package:budget/widgets/globalSnackbar.dart';
@@ -625,6 +627,7 @@ Future<bool> markSubscriptionsAsPaid(BuildContext context,
 
     bool hasUpdatedASubscription = false;
     for (Transaction transaction in subscriptions) {
+      if (bankMessagesEnabled && waitsForBankMessage(transaction)) continue;
       // Only mark it as paid if it was not marked as unpaid at any point (createdAnotherFutureTransaction == false)
       // Add one minute so that if a notification is tapped right away, it will automatically be marked as paid since it will be overdue
       if (transaction.createdAnotherFutureTransaction != true &&
