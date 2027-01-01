@@ -3,7 +3,6 @@ import 'dart:math';
 import 'package:budget/colors.dart';
 import 'package:budget/functions.dart';
 import 'package:budget/pages/addTransactionPage.dart';
-import 'package:budget/pages/premiumPage.dart';
 import 'package:budget/struct/settings.dart';
 import 'package:budget/widgets/button.dart';
 import 'package:budget/widgets/colorPicker.dart';
@@ -486,10 +485,12 @@ class _ColorIconCustomState extends State<ColorIconCustom> {
     );
     return Tooltip(
       message: "custom-color".tr(),
-      child: LockedFeature(
-        actionAfter: () async {
-          await openBottomSheet(context, colorPickerPopup);
+      child: Tappable(
+        onTap: () {
+          openBottomSheet(context, colorPickerPopup);
         },
+        borderRadius: 20,
+        color: Colors.transparent,
         child: Container(
           margin: widget.margin ??
               EdgeInsetsDirectional.only(start: 8, end: 8, top: 8, bottom: 8),
